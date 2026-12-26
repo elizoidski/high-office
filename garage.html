@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>High Office: The Garage</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bungee&family=Rubik:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #050507; overflow: hidden; font: 15px/1.45 "Rubik", Arial, sans-serif; color: #e4e6ea; }
+  #gl, #hud { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+  #hud { pointer-events: none; }
+  #menu { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(ellipse at center, rgba(10,8,18,0.72), rgba(3,3,6,0.94)); }
+  #menu.hidden { display: none; }
+  .card { width: min(760px, 92vw); padding: 30px 34px; border-radius: 18px; background: rgba(12,13,19,0.92); border: 1px solid rgba(255,255,255,0.08); box-shadow: 0 30px 80px rgba(0,0,0,0.6); }
+  h1 { margin: 0 0 2px; font: 44px "Bungee", Impact, sans-serif; color: #b8ffcc; text-shadow: 0 0 18px #39ff6a; letter-spacing: 1px; }
+  h1 span { color: #ffc2f2; text-shadow: 0 0 18px #ff2bd6; }
+  .sub { margin: 0 0 18px; color: #ffd34d; font-weight: 600; letter-spacing: 1px; font-size: 13px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 26px; margin: 10px 0 18px; font-size: 13px; color: #c8ccd4; }
+  kbd { display: inline-block; min-width: 22px; padding: 1px 6px; margin-right: 6px; border-radius: 5px; background: #23262f; border: 1px solid #3a3e4a; color: #fff; font: 600 11px "Rubik", sans-serif; text-align: center; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+  button { cursor: pointer; border: 0; border-radius: 10px; padding: 11px 16px; font: 600 14px "Rubik", sans-serif; background: #23262f; color: #e4e6ea; }
+  button:hover { background: #30343f; }
+  button.go { background: #39ff6a; color: #08110b; font-family: "Bungee", Impact, sans-serif; font-weight: 400; letter-spacing: 1px; }
+  button.go:hover { background: #6bff91; }
+  .note { margin-top: 16px; font-size: 12px; color: #8d93a0; }
+  .warn { margin-top: 12px; padding: 9px 12px; border-radius: 9px; background: rgba(255,180,60,0.08); border: 1px solid rgba(255,180,60,0.25); color: #ffd9a0; font-size: 12px; }
+  #err { position: fixed; inset: 0; display: none; place-items: center; color: #ff9a9a; font-size: 18px; text-align: center; }
+</style>
+</head>
+<body>
+<canvas id="gl" aria-label="The Garage, first-person chill mode"></canvas>
+<canvas id="hud"></canvas>
+<div id="menu">
+  <div class="card">
+    <h1>THE <span>GARAGE</span></h1>
+    <p class="sub" id="menuSub">HIGH OFFICE • CHILL MODE • NO FIGHTING, JUST VIBES</p>
+    <div class="grid">
+      <div><kbd>W A S D</kbd> walk &nbsp; <kbd>Shift</kbd> hurry</div>
+      <div><kbd>Mouse</kbd> look</div>
+      <div><kbd>E</kbd> / <kbd>Click</kbd> use, eat, drink, sit</div>
+      <div><kbd>Tab</kbd> trip journal (hold)</div>
+      <div><kbd>R</kbd> sober up instantly</div>
+      <div><kbd>V</kbd> visual intensity &nbsp; <kbd>M</kbd> mute</div>
+      <div><kbd>Esc</kbd> this menu</div>
+      <div>Time runs fast: <b>1 real hour ≈ 1 minute</b></div>
+    </div>
+    <div class="row">
+      <button class="go" id="bGo">ENTER THE GARAGE</button>
+      <button id="bVis">Visuals: 100%</button>
+      <button id="bSafe">Reduced flashing: off</button>
+      <button id="bSens">Mouse: normal</button>
+      <button id="bSober">Sober up</button>
+      <button id="bBack">Back to the fight</button>
+    </div>
+    <div class="warn">Photosensitivity: some trips use strong pulsing, rippling and colour-cycling visuals. Turn on Reduced flashing or lower Visuals if that bothers you.</div>
+    <div class="note">Effects follow commonly reported real-world timelines and experiences, sped up. It's a game: real substances vary wildly by dose, purity and person, and several of these combos are genuinely dangerous.</div>
+  </div>
+</div>
+<div id="err">The Garage needs WebGL2, which this browser didn't provide.</div>
+<script src="js/stash.js"></script>
+<script src="js/garage/engine.js"></script>
+<script src="js/garage/trips.js"></script>
+<script src="js/garage/world.js"></script>
+<script src="js/garage/audio.js"></script>
+<script src="js/garage/critters.js"></script>
+<script src="js/garage/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+# Build output
+rust/target/
+*.exe
+.claude/

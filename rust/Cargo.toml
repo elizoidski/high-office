@@ -1,0 +1,15 @@
+[package]
+name = "high_office"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cpal = "0.18.2"
+femtovg = "0.29.1"
+gilrs = "0.11.2"
+glow = "0.18"
+glutin = "0.32.3"
+glutin-winit = "0.5.0"
+image = { version = "0.25", default-features = false, features = ["png"] }
+raw-window-handle = "0.6.2"
+winit = "0.30.13"
