@@ -5,7 +5,7 @@
 # The first run, Windows Firewall asks whether to allow PowerShell on networks: allow PRIVATE networks.
 param(
   [int]$Port = 8777,
-  [string]$Root = (Split-Path -Parent $PSScriptRoot),
+  [string]$Root = (Join-Path (Split-Path -Parent $PSScriptRoot) "classic"),
   [switch]$Open,
   [switch]$LocalOnly   # testing on one PC: listen on 127.0.0.1 only
 )

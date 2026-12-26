@@ -1,0 +1,16 @@
+@font-face { font-family: Bungee; src: url(../rust/assets/Bungee.ttf); font-display: swap; }
+:root { color-scheme: dark; }
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; overscroll-behavior: none; }
+#game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; user-select: none; -webkit-user-select: none; }
+#msg { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: #b8ffcc; font: 22px/1.5 Bungee, Impact, sans-serif; pointer-events: none; }
+#msg[hidden], #touch[hidden] { display: none; }
+/* the on-screen buttons sit on the picture itself (shell.js sizes this box to it) */
+#touch { position: fixed; pointer-events: none; }
+#touch div { position: absolute; width: 7.4%; aspect-ratio: 1; box-sizing: border-box; display: none; flex-direction: column; align-items: center; justify-content: center;
+  pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+  border-radius: 50%; background: rgba(13,15,20,.42); border: 2px solid rgba(255,255,255,.35); color: #fff; font: 700 clamp(11px, 2vw, 24px)/1 Arial, sans-serif; }
+#touch span { font-size: clamp(7px, .9vw, 11px); font-weight: 600; opacity: .85; margin-top: 2px; }
+#touch .dp { border-radius: 22%; }
+#touch .on { background: rgba(57,255,106,.45); border-color: #39ff6a; }
+#touch .sq { width: 5.4%; border-radius: 18%; font-size: clamp(9px, 1.3vw, 15px); }
+#touch[data-mode=fight] .fight, #touch[data-mode=garage] .garage, #touch[data-mode=menu] .menu { display: flex; }

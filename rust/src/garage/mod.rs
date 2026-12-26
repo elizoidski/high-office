@@ -10,11 +10,11 @@ use std::collections::HashSet;
 use std::f32::consts::TAU;
 
 use glow::HasContext;
-use winit::keyboard::KeyCode;
 
 use crate::audio;
 use crate::gfx::{rad, rnd, Ctx, Img};
 use crate::input::{Input, A};
+use crate::plat::{self, KeyCode};
 use critters::{Critters, Eye};
 use engine::*;
 use trips::{drugs, Chans, Ev, Trips};
@@ -45,11 +45,10 @@ pub struct Garage {
     freeze: f32, frame_n: u32, scr: i32, station: usize, muted: bool, exit: bool, pin_journal: bool, j_page: usize, j_pages: usize,
 }
 
-fn settings_path() -> Option<std::path::PathBuf> { std::env::var_os("APPDATA").map(|b| std::path::Path::new(&b).join("HighOffice").join("garage.txt")) }
 fn load_settings() -> Settings {
     let mut s = Settings { vis: 1.0, safe: false, sens: 1.0 };
     if crate::game::test_mode() { return s; }
-    if let Some(t) = settings_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+    if let Some(t) = plat::load("garage.txt") {
         for l in t.lines() {
             if let Some((k, v)) = l.split_once('=') {
                 match k.trim() { "vis" => s.vis = v.trim().parse().unwrap_or(1.0), "safe" => s.safe = v.trim() == "1", "sens" => s.sens = v.trim().parse().unwrap_or(1.0), _ => {} }
@@ -88,7 +87,7 @@ impl Garage {
     pub fn wants_lock(&self) -> bool { !self.menu }
     fn save(&self) {
         if crate::game::test_mode() { return; }
-        if let Some(p) = settings_path() { let _ = std::fs::write(p, format!("vis={}\nsafe={}\nsens={}\n", self.set.vis, if self.set.safe { 1 } else { 0 }, self.set.sens)); }
+        plat::store("garage.txt", &format!("vis={}\nsafe={}\nsens={}\n", self.set.vis, if self.set.safe { 1 } else { 0 }, self.set.sens));
     }
 
     // ---------------------------------------------------------------- messages
@@ -466,7 +465,7 @@ impl Garage {
             c.fill_style("rgba(8,9,14,0.62)"); c.fill_rect(16.0, y, 280.0, 44.0);
             world::draw_icon(c, a.id, 38.0, y + 22.0, 34.0, self.t);
             let label = if a.n > 1 { format!("{}  x{}", name_of(a.id), a.n) } else { name_of(a.id) };
-            Self::txt(c, &label, 62.0, y + 18.0, &f(14.0, FD), &color_of(a.id), "left", false);
+            c.font(&f(14.0, FD)); c.text_align("left"); c.text_baseline("alphabetic"); c.fill_style(&color_of(a.id)); c.fill_text_max(&label, 62.0, y + 18.0, 160.0); // leave room for the phase
             let pc = match a.phase { "waiting" => "#9aa3ad", "come-up" => "#ffd34d", "peak" => "#ff2bd6", "comedown" => "#4db6ff", _ => "#8d93a0" };
             Self::txt(c, &a.phase.to_uppercase(), 284.0, y + 18.0, &f(11.0, FB), pc, "right", false);
             // timeline bar with the come-up / peak / comedown segments

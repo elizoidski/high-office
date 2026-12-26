@@ -4,6 +4,7 @@ use crate::audio::{music, sfx};
 use crate::fighter::{CombatS, Ctrl, Fighter};
 use crate::gfx::*;
 use crate::input::{Input, Remote, A};
+use crate::plat;
 use crate::roster::{self, Def};
 use crate::stash::Stash;
 
@@ -43,13 +44,6 @@ pub struct Game {
 pub static TEST_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn test_mode() -> bool { TEST_MODE.load(std::sync::atomic::Ordering::Relaxed) }
 
-fn save_path() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("APPDATA")?;
-    let dir = std::path::Path::new(&base).join("HighOffice");
-    let _ = std::fs::create_dir_all(&dir);
-    Some(dir.join("save.txt"))
-}
-
 impl Game {
     pub fn new() -> Game {
         let mut g = Game {
@@ -70,8 +64,7 @@ impl Game {
 
     // ---------- persistence ----------
     pub fn load(&mut self) {
-        let Some(p) = save_path() else { return };
-        let Ok(s) = std::fs::read_to_string(p) else { return };
+        let Some(s) = plat::load("save.txt") else { return };
         for line in s.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             match k.trim() {
@@ -86,12 +79,11 @@ impl Game {
     }
     pub fn save(&self) {
         if test_mode() { return; }
-        let Some(p) = save_path() else { return };
         let (diff, stage) = self.net_saved().map(|(d, s)| (*d, s.as_str())).unwrap_or((self.settings.difficulty, self.settings.stage.as_str()));
         let gr: Vec<String> = self.greened.iter().map(|x| x.to_string()).collect();
         let s = format!("best={}\ndifficulty={}\nstage={}\nmuted={}\ngreened={}\n", self.best, diff, stage,
             if self.settings.muted { 1 } else { 0 }, gr.join(","));
-        let _ = std::fs::write(p, s);
+        plat::store("save.txt", &s);
     }
 
     // ---------- helpers other modules call ----------
@@ -373,7 +365,7 @@ impl Game {
             match crate::garage::Garage::new(c) {
                 Ok(g) => self.garage = Some(Box::new(g)),
                 Err(e) => {
-                    if let Some(p) = save_path() { let _ = std::fs::write(p.with_file_name("garage_error.txt"), &e); }
+                    plat::store("garage_error.txt", &e);
                     self.announce("GARAGE CLOSED", "YOUR GRAPHICS DRIVER COULD NOT OPEN THE 3D ROOM", 3.0); return;
                 }
             }

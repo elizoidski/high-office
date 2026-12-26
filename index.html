@@ -2,37 +2,18 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>High Office: The Mancave Ladder</title>
-<meta name="claude:search" content="A satirical 2D fighting game played in the browser. You play as New York City Mayor Zohran Mamdani and climb a ladder of 20 caricatured world leaders, fighting each in best-of-three rounds inside a man cave the size of a parking garage. Bongs, bubblers, pipes, joints, carts, vapes, Snoop's Fattiest Fatty, psychedelics and other party items drop in as power-ups, and a GREENOUT finisher ends each match. Includes throws, dashes, EX specials, combo breakers, nicotine vape trick combos, 34 stash items, whiskey and absinthe that can black you out, a move list, extra maps, LAN 2-player versus, and a separate chill garage mode.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bungee&family=Rubik:wght@400;600;800&display=swap" rel="stylesheet">
-<style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: #07080b; overflow: hidden; }
-  body { display: grid; place-items: center; font: 16px/1.4 "Rubik", Arial, sans-serif; color: #ddd; }
-  #wrap { position: relative; width: min(100vw, calc(100vh * 16 / 9)); aspect-ratio: 16 / 9; }
-  canvas { display: block; width: 100%; height: 100%; image-rendering: auto; touch-action: none; }
-  #touch { position: absolute; inset: 0; pointer-events: none; }
-</style>
+<meta name="description" content="A satirical cartoon fighting game written in Rust, playable in your browser, plus The Garage chill mode.">
+<link rel="stylesheet" href="web/style.css">
+<link rel="modulepreload" href="web/high_office.js">
+<link rel="preload" href="web/high_office_bg.wasm" as="fetch" type="application/wasm" crossorigin>
 </head>
 <body>
-<div id="wrap">
-  <canvas id="game" width="1280" height="720" aria-label="High Office fighting game"></canvas>
-  <div id="touch"></div>
-</div>
-<script src="js/roster.js"></script>
-<script src="js/stage.js"></script>
-<script src="js/stash.js"></script>
-<script src="js/combat.js"></script>
-<script src="js/ui.js"></script>
-<script src="js/cheats.js"></script>
-<script src="js/movelist.js"></script>
-<script src="js/finishers.js"></script>
-<script src="js/maps.js"></script>
-<script src="js/net.js"></script>
-<script src="js/core.js"></script>
+<canvas id="game" tabindex="0" aria-label="High Office fighting game"></canvas>
+<div id="touch" hidden></div>
+<div id="msg" role="status">LOADING…</div>
+<noscript>High Office needs JavaScript and WebAssembly.</noscript>
+<script type="module" src="web/shell.js"></script>
 </body>
 </html>

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(not(target_arch = "wasm32"))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 const MASTER: f32 = 0.6;
@@ -664,7 +665,19 @@ impl Engine {
 
 static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
 
+fn start(muted: bool, sr: f32) -> bool {
+    let e = Engine { sr, time: 0.0, voices: Vec::with_capacity(400), rng: Rng(crate::plat::seed()), muted, master: if muted { 0.0 } else { MASTER },
+        last: HashMap::new(), music: Music { track: None, mgen: 0, step: 0, next_t: 0.0, start_t: 0.0, fading: vec![] },
+        want: Some("menu"), comp_env: 0.0, out: None, group: None, garage: None };
+    ENGINE.set(Mutex::new(e)).is_ok()
+}
+/// In a browser the page owns the output: it asks for blocks of mono samples (`render_block`).
+#[cfg(target_arch = "wasm32")]
+pub fn init(muted: bool, sr: f32) { start(muted, sr); }
+#[cfg(target_arch = "wasm32")]
+pub fn render_block(d: &mut [f32]) { fill(d, 1); }
 /// Open the default output device. Safe to call once at start; silent no-op without a device.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn init(muted: bool) {
     let host = cpal::default_host();
     let Some(dev) = host.default_output_device() else { return };
@@ -673,11 +686,7 @@ pub fn init(muted: bool) {
     let cfg = sup.config();
     let ch = cfg.channels as usize;
     let sr = cfg.sample_rate as f32;
-    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1;
-    let e = Engine { sr, time: 0.0, voices: Vec::with_capacity(400), rng: Rng(seed), muted, master: if muted { 0.0 } else { MASTER },
-        last: HashMap::new(), music: Music { track: None, mgen: 0, step: 0, next_t: 0.0, start_t: 0.0, fading: vec![] },
-        want: Some("menu"), comp_env: 0.0, out: None, group: None, garage: None };
-    if ENGINE.set(Mutex::new(e)).is_err() { return; }
+    if !start(muted, sr) { return; }
     let err = |e| eprintln!("audio stream error: {e}");
     let stream = match fmt {
         cpal::SampleFormat::F32 => dev.build_output_stream::<f32, _, _>(cfg, move |d: &mut [f32], _| fill(d, ch), err, None),

@@ -29,12 +29,6 @@ impl Default for Cheats {
         c
     }
 }
-fn path() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("APPDATA")?;
-    let dir = std::path::Path::new(&base).join("HighOffice");
-    let _ = std::fs::create_dir_all(&dir);
-    Some(dir.join("cheats.txt"))
-}
 fn onoff(v: bool) -> String { if v { "ON".into() } else { "OFF".into() } }
 fn item_name(id: &str) -> String { let it = stash::item(id); it.short.unwrap_or(it.name).to_uppercase() }
 fn cyc<T: PartialEq + Copy>(list: &[T], v: T, d: i32) -> T {
@@ -47,7 +41,7 @@ fn rain_opts() -> Vec<&'static str> { let mut v = vec!["off", "random"]; v.exten
 impl Cheats {
     fn load(&mut self) {
         if crate::game::test_mode() { return; }
-        let Some(s) = path().and_then(|p| std::fs::read_to_string(p).ok()) else { return };
+        let Some(s) = crate::plat::load("cheats.txt") else { return };
         for line in s.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             let (v, b) = (v.trim(), v.trim() == "1");
@@ -65,12 +59,11 @@ impl Cheats {
     }
     fn save(&self) {
         if crate::game::test_mode() { return; }
-        let Some(p) = path() else { return };
         let b = |x: bool| if x { 1 } else { 0 };
         let s = format!("god={}\nmeter={}\noneHit={}\nnoGreen={}\ntimer={}\nfreezeAI={}\nspeed={}\nlowGrav={}\nairJumps={}\nsize={}\ntrip={}\nrain={}\nhitboxes={}\ngive={}\nunlocked={}\n",
             b(self.god), b(self.meter), b(self.one_hit), b(self.no_green), b(self.timer), b(self.freeze_ai), self.speed, b(self.low_grav),
             b(self.air_jumps), self.size, b(self.trip), self.rain, b(self.hitboxes), self.give, b(self.unlocked));
-        let _ = std::fs::write(p, s);
+        crate::plat::store("cheats.txt", &s);
     }
     pub fn any_on(&self) -> bool {
         self.god || self.meter || self.one_hit || self.no_green || self.timer || self.freeze_ai || self.speed != 1.0 || self.low_grav

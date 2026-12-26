@@ -1,6 +1,6 @@
 // HIGH OFFICE — input: keyboard + gamepad mapped to game actions, with a press history for
 // motion inputs (the JS `Input` object, ported).
-use winit::keyboard::KeyCode;
+use crate::plat::KeyCode;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[repr(u8)]
@@ -84,6 +84,8 @@ impl Input {
     pub fn mouse_motion(&mut self, dx: f32, dy: f32) { self.mouse_acc.0 += dx; self.mouse_acc.1 += dy; }
     pub fn click(&mut self) { self.click_q = true; }
     pub fn blur(&mut self) { self.key = [false; NA]; self.virt = [false; NA]; }
+    /// Forget key presses the game has not seen yet.
+    pub fn drop_presses(&mut self) { self.queue.clear(); self.raw_q.clear(); self.click_q = false; }
     /// `pads_now`: actions held on any gamepad this frame.
     pub fn begin_frame(&mut self, t: f32, pads_now: [bool; NA]) {
         for i in 0..NA { if pads_now[i] && !self.pad_prev[i] { self.queue.push(A::from_index(i)); } }
@@ -139,7 +141,17 @@ impl Remote {
     pub fn end_frame(&mut self) { self.pressed = 0; }
 }
 
+/// The same buttons by their number in the browser's standard gamepad layout.
+#[cfg(target_arch = "wasm32")]
+pub fn pad_index(b: usize) -> &'static [A] {
+    match b {
+        0 => &[A::Kick, A::Confirm], 1 => &[A::Block, A::Back], 2 => &[A::Punch], 3 => &[A::Special],
+        4 => &[A::Stash], 5 => &[A::Super], 6 => &[A::Block], 7 => &[A::Throw], 8 => &[A::Moves], 9 => &[A::Pause, A::Confirm],
+        10 => &[A::Taunt], 11 => &[A::Super], 12 => &[A::Up], 13 => &[A::Down], 14 => &[A::Left], 15 => &[A::Right], _ => &[],
+    }
+}
 /// Gamepad buttons (standard mapping) -> actions, as in the browser version.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn pad_button(b: gilrs::Button) -> &'static [A] {
     use gilrs::Button::*;
     match b {

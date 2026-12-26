@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 
-use winit::keyboard::KeyCode;
+use crate::plat::{Instant, KeyCode};
 
 use crate::audio::{music, sfx};
 use crate::fighter::CombatS;
@@ -41,7 +41,7 @@ pub struct Net {
     pub up: bool, status: &'static str, err: String, sel: usize, hits: Vec<(f32, f32, f32, f32)>, ips: Vec<String>,
     entry: Option<String>, direct: Option<SocketAddr>, find_t: f32, start_pkt: Vec<u8>,
     // lockstep
-    pub tick: u32, acc: f32, clock: f32, heard: std::time::Instant, stalled: f32,
+    pub tick: u32, acc: f32, clock: f32, heard: Instant, stalled: f32,
     mine: VecDeque<(u16, u16)>, mine_first: u32, theirs: VecDeque<(u16, u16)>, pend: u16,
     sim_input: Input, rng: u64, leave_t: f32, t_saved: f32, saved: Option<(&'static str, String)>,
     // checksums + re-sync
@@ -54,7 +54,7 @@ pub struct Net {
 impl Default for Net {
     fn default() -> Self {
         Net { mode: Mode::Off, sock: None, peer: None, session: 0, build: 0, up: false, status: "", err: String::new(), sel: 0, hits: vec![], ips: vec![],
-            entry: None, direct: None, find_t: 0.0, start_pkt: vec![], tick: 0, acc: 0.0, clock: 0.0, heard: std::time::Instant::now(), stalled: 0.0,
+            entry: None, direct: None, find_t: 0.0, start_pkt: vec![], tick: 0, acc: 0.0, clock: 0.0, heard: Instant::now(), stalled: 0.0,
             mine: VecDeque::new(), mine_first: 0, theirs: VecDeque::new(), pend: 0, sim_input: Input::default(), rng: 1, leave_t: -9.0, t_saved: 0.0, saved: None,
             hashes: VecDeque::new(), last_hash: (0, 0), their_hash: (0, 0), desyncs: 0, resync_from: 0, snap: vec![], snap_tick: 0, got_snap: vec![], got_tick: 0,
             cur: [0, 1], locked: [false; 2], start_t: -1.0, loss: 0.0, bot: None, stop_at: None, log: vec![], poke: None, weak: false, noise: 0x1234_5678_9ABC_DEF1 }
@@ -64,7 +64,7 @@ impl Drop for Net { fn drop(&mut self) { self.say_bye(); } }
 
 fn fnv(h: &mut u64, b: &[u8]) { for x in b { *h ^= *x as u64; *h = h.wrapping_mul(0x100_0000_01b3); } }
 fn xs(s: &mut u64) -> u64 { *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17; *s }
-fn now_seed() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) | 1 }
+fn now_seed() -> u64 { crate::plat::seed() }
 /// Bounds-checked little-endian reader: anything malformed from the network is simply ignored.
 struct Rd<'a>(&'a [u8]);
 impl<'a> Rd<'a> {
@@ -259,7 +259,7 @@ impl Game {
         self.net.saved = Some((self.settings.difficulty, std::mem::replace(&mut self.settings.stage, stage)));
         self.settings.difficulty = diff;
         let n = &mut self.net;
-        n.up = true; n.tick = 0; n.acc = 0.0; n.clock = 0.0; n.heard = std::time::Instant::now(); n.stalled = 0.0; n.pend = 0; n.leave_t = -9.0; n.rng = seed | 1;
+        n.up = true; n.tick = 0; n.acc = 0.0; n.clock = 0.0; n.heard = Instant::now(); n.stalled = 0.0; n.pend = 0; n.leave_t = -9.0; n.rng = seed | 1;
         n.mine = (0..DELAY).map(|_| (0, 0)).collect(); n.mine_first = 0; n.theirs = n.mine.clone(); n.sim_input = Input::default();
         n.hashes.clear(); n.last_hash = (0, 0); n.their_hash = (0, 0); n.desyncs = 0; n.resync_from = 0; n.snap.clear(); n.snap_tick = 0; n.got_snap.clear(); n.got_tick = 0;
         n.cur = [0, 1]; n.locked = [false; 2]; n.start_t = -1.0; n.t_saved = self.t; n.err.clear();
@@ -430,7 +430,7 @@ impl Game {
     fn net_on_inputs(&mut self, r: &mut Rd) -> Option<()> {
         let (ack, first, ht, h, rs, st, cnt) = (r.u32()?, r.u32()?, r.u32()?, r.u64()?, r.u32()?, r.u32()?, r.u8()? as u32);
         let n = &mut self.net;
-        n.heard = std::time::Instant::now();
+        n.heard = Instant::now();
         for i in 0..cnt {
             let v = (r.u16()?, r.u16()?);
             let next = n.tick + n.theirs.len() as u32;

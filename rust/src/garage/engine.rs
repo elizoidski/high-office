@@ -150,9 +150,9 @@ pub struct Prog { pub p: glow::Program, u: HashMap<&'static str, glow::UniformLo
 impl Prog {
     pub fn u(&self, name: &str) -> Option<&glow::UniformLocation> { self.u.get(name) }
 }
-/// Compile a GLSL ES 3.0 pair from the browser version as desktop GLSL 3.30.
+/// Compile a GLSL ES 3.0 pair: as it is in a browser, as desktop GLSL 3.30 on Windows.
 pub fn compile(gl: &glow::Context, vs: &str, fs: &str, uniforms: &[&'static str]) -> Result<Prog, String> {
-    let fix = |s: &str| s.replacen("#version 300 es", "#version 330 core", 1);
+    let fix = |s: &str| if cfg!(target_arch = "wasm32") { s.to_string() } else { s.replacen("#version 300 es", "#version 330 core", 1) };
     unsafe {
         let mk = |ty: u32, src: &str| -> Result<glow::Shader, String> {
             let s = gl.create_shader(ty)?;

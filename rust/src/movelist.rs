@@ -116,19 +116,13 @@ impl Default for MoveList {
             recent: vec![], prog: Default::default(), last_fseq: u32::MAX, last_act: u64::MAX, cols: None, cols_seq: u32::MAX }
     }
 }
-fn tags_path() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("APPDATA")?;
-    let dir = std::path::Path::new(&base).join("HighOffice");
-    let _ = std::fs::create_dir_all(&dir);
-    Some(dir.join("tags.txt"))
-}
 fn load_tags() -> Vec<String> {
     if crate::game::test_mode() { return vec![]; }
-    tags_path().and_then(|p| std::fs::read_to_string(p).ok())
+    crate::plat::load("tags.txt")
         .map(|s| s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).take(MAX_TAGS).collect()).unwrap_or_default()
 }
 impl MoveList {
-    fn save_tags(&self) { if crate::game::test_mode() { return; } if let Some(p) = tags_path() { let _ = std::fs::write(p, self.tags.join("\n")); } }
+    fn save_tags(&self) { if crate::game::test_mode() { return; } crate::plat::store("tags.txt", &self.tags.join("\n")); }
     pub fn is_open(&self) -> bool { self.open }
     pub fn net_reset(&mut self) { self.open = false; self.col = 0; self.row = 0; self.open_t = 0.0; self.note_t = 0.0; self.recent.clear(); self.prog.clear(); }
 }

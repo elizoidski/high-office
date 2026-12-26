@@ -564,6 +564,7 @@ impl Game {
     fn title_items(&self) -> Vec<TItem> {
         let mut v = vec![TItem { label: "CLIMB THE LADDER".into(), act: TAct::NewRun, cyc: false }];
         if self.best > 0 { v.push(TItem { label: format!("CONTINUE — RUNG {}", self.best + 1), act: TAct::Continue, cyc: false }); }
+        #[cfg(not(target_arch = "wasm32"))] // a web page cannot open the UDP socket LAN play needs
         v.push(TItem { label: "LAN 2-PLAYER".into(), act: TAct::Lan, cyc: false });
         v.push(TItem { label: "THE GARAGE (CHILL)".into(), act: TAct::Garage, cyc: false });
         v.push(TItem { label: "HOW TO PLAY".into(), act: TAct::HowTo, cyc: false });

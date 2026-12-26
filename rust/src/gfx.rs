@@ -639,7 +639,7 @@ impl Ctx {
         }
         p
     }
-    fn text_paint(&self, s: &Style) -> Paint {
+    fn text_paint(&self, s: &Style, text: &str) -> Paint {
         let mut p = self.paint_of(s);
         let f = self.st.font;
         let main = if f.display { self.fonts.display } else {
@@ -651,6 +651,10 @@ impl Ctx {
             }
         };
         let mut list = vec![main];
+        #[cfg(target_arch = "wasm32")] // the browser build's own arrows are clearer than Bungee's: look there first
+        if f.display && text.contains(['←', '→', '↑', '↓']) { if let Some(s) = self.fonts.symbol { list.insert(0, s); } }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = text;
         if let Some(s) = self.fonts.symbol { list.push(s); }
         if let Some(e) = self.fonts.emoji { list.push(e); }
         p.set_font(&list);
@@ -768,18 +772,18 @@ impl Ctx {
     }
     pub fn fill_text(&mut self, text: &str, x: f32, y: f32) {
         if text.is_empty() || !x.is_finite() || !y.is_finite() { return; }
-        let p = self.text_paint(&self.st.fill);
-        let mut sp = self.text_paint(&Style::C(self.st.shadow_color));
+        let p = self.text_paint(&self.st.fill, text);
+        let mut sp = self.text_paint(&Style::C(self.st.shadow_color), text);
         sp.set_color(self.st.shadow_color);
         self.text_op(text, x, y, p, sp, false);
     }
     pub fn stroke_text(&mut self, text: &str, x: f32, y: f32) {
         if text.is_empty() || !x.is_finite() || !y.is_finite() { return; }
-        let mut p = self.text_paint(&self.st.stroke);
+        let mut p = self.text_paint(&self.st.stroke, text);
         p.set_line_width(self.st.lw);
         p.set_line_join(self.st.join);
         p.set_line_cap(self.st.cap);
-        let mut sp = self.text_paint(&Style::C(self.st.shadow_color));
+        let mut sp = self.text_paint(&Style::C(self.st.shadow_color), text);
         sp.set_line_width(self.st.lw);
         self.text_op(text, x, y, p, sp, true);
     }
@@ -836,7 +840,7 @@ impl Ctx {
     }
     fn raw_measure(&self, text: &str) -> f32 {
         if text.is_empty() { return 0.0; }
-        let mut p = self.text_paint(&Style::C(Color::black()));
+        let mut p = self.text_paint(&Style::C(Color::black()), text);
         p.set_text_align(Align::Left);
         // femtovg already answers in user units whatever the window scale is; dividing by the scale again made every
         // width too small in any window bigger than 1280x720 (late wrapping, text running out of its box)
@@ -914,10 +918,17 @@ impl Ctx {
         self.cv.set_render_target(t);
     }
     /// The GL texture behind an image (draw into it with this Ctx, then sample it from raw GL).
-    pub fn native_tex(&self, img: Img) -> Option<glow::Texture> { self.cv.get_native_texture(img.id).ok() }
+    pub fn native_tex(&self, img: Img) -> Option<glow::Texture> {
+        let t = self.cv.get_native_texture(img.id).ok()?;
+        #[cfg(target_arch = "wasm32")] // femtovg hands out the browser's own texture object; give it a handle in our context
+        let t = unsafe { self.gl.as_ref()?.register_external_texture(t) };
+        Some(t)
+    }
     /// Show a texture rendered with raw GL through the canvas (stored bottom-up, like femtovg's own targets).
     pub fn wrap_native(&mut self, tex: glow::Texture, w: u32, h: u32) -> Option<Img> {
         let info = femtovg::ImageInfo::new(ImageFlags::FLIP_Y, w as usize, h as usize, PixelFormat::Rgba8);
+        #[cfg(target_arch = "wasm32")]
+        let tex = self.gl.as_ref()?.as_web_gl_texture(tex)?;
         self.cv.create_image_from_native_texture(tex, info).ok().map(|id| Img { id, w, h })
     }
 }

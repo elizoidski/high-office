@@ -706,7 +706,10 @@ dependencies = [
  "glutin",
  "glutin-winit",
  "image",
+ "js-sys",
  "raw-window-handle",
+ "wasm-bindgen",
+ "web-sys",
  "winit",
 ]
 
