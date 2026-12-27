@@ -16,9 +16,11 @@ struct Wave { x: f32, y: f32, t: f32, k: f32 }
 pub struct Vis {
     pub set: Option<Box<Set3D>>, pub failed: bool, pub view: View, live: bool, key: u32,
     motes: Vec<Mote>, waves: Vec<Wave>, flash: Vec<(Lamp, f32)>, punch: f32, tilt: f32, rad: f32, rad_at: (f32, f32), ab: f32, inv: f32, pub hype: f32, sh: f32, pub real_dt: f32, tv_t: f32,
+    /// a film director holding the camera instead (see reel.rs): the view and how soft the background is; black bars and fade to black
+    pub direct: Option<(View, f32)>, pub bars: f32, pub fade: f32,
 }
 impl Default for Vis {
-    fn default() -> Self { Vis { set: None, failed: false, view: View::default(), live: false, key: 0, motes: vec![], waves: vec![], flash: vec![], punch: 0.0, tilt: 0.0, rad: 0.0, rad_at: (640.0, 360.0), ab: 0.0, inv: 0.0, hype: 0.0, sh: 0.0, real_dt: 0.0, tv_t: 0.0 } }
+    fn default() -> Self { Vis { set: None, failed: false, view: View::default(), live: false, key: 0, motes: vec![], waves: vec![], flash: vec![], punch: 0.0, tilt: 0.0, rad: 0.0, rad_at: (640.0, 360.0), ab: 0.0, inv: 0.0, hype: 0.0, sh: 0.0, real_dt: 0.0, tv_t: 0.0, direct: None, bars: 0.0, fade: 0.0 } }
 }
 fn lin(c: femtovg::Color) -> [f32; 3] { [c.r.powf(2.2), c.g.powf(2.2), c.b.powf(2.2)] }
 fn ease(cur: &mut f32, to: f32, rate: f32, dt: f32) { *cur += (to - *cur) * (1.0 - (-rate * dt).exp()); }
@@ -26,7 +28,7 @@ fn ease(cur: &mut f32, to: f32, rate: f32, dt: f32) { *cur += (to - *cur) * (1.0
 impl Game {
     /// Is the 3D picture on? Builds it the first time.
     pub fn set_ready(&mut self, c: &mut Ctx) -> bool {
-        if self.settings.flat || self.vis.failed { return false; }
+        if self.settings.gfx == 3 || self.vis.failed { return false; }
         if self.vis.set.is_none() {
             match Set3D::new(c) { Ok(s) => self.vis.set = Some(Box::new(s)), Err(e) => { self.vis.failed = true; crate::plat::log(&format!("3D stages off: {e}")); c.rebind_target(); return false; } }
         }
@@ -64,10 +66,11 @@ impl Game {
         if first { v.view = to; v.motes.clear(); v.waves.clear(); v.flash.clear(); v.hype = 0.0; }
         let w = &mut v.view;
         ease(&mut w.cx, to.cx, rate, dt); ease(&mut w.cy, to.cy, rate * 1.15, dt); ease(&mut w.z, to.z, rate * 0.8, dt); ease(&mut w.roll, to.roll, rate, dt);
-        let mut o = *w; let t = self.t;
+        let mut o = v.direct.map(|d| d.0).unwrap_or(*w); let t = self.t;
         o.z *= 1.0 + v.punch; o.roll += v.tilt;
         // shake: two smooth wobbles that never line up, plus a little roll
         let s = v.sh; o.cx += ((t * 71.0).sin() * 0.7 + (t * 113.0).sin() * 0.5) * s; o.cy += ((t * 89.0).sin() * 0.6 + (t * 131.0).cos() * 0.4) * s * 0.75; o.roll += (t * 97.0).sin() * s * 0.0009;
+        if v.direct.is_some() { return o; }
         o.cx += (t * 0.31).sin() * 5.0; o.cy += (t * 0.43).sin() * 2.5; // breathing, like a hand-held camera
         o.d = 9.0 / o.z.max(0.5).powf(0.45); o.ey = clamp(1.85 + (356.0 - o.cy) / 100.0 * 0.55, 1.15, 4.6); o.yaw = (o.cx - 1000.0) * 0.00003 + (t * 0.17).sin() * 0.004;
         o
@@ -121,14 +124,14 @@ impl Game {
         c.restore();
     }
     pub fn finish_fx(&self, v: &View) -> Finish {
-        let s = &self.vis; let mut f = Finish { t: self.t, ab: s.ab, rad: if s.rad > 0.02 { s.rad } else { 0.0 }, inv: if s.inv > 0.0 { 1.0 } else { 0.0 }, ..Default::default() };
+        let s = &self.vis; let mut f = Finish { t: self.t, ab: s.ab, rad: if s.rad > 0.02 { s.rad } else { 0.0 }, inv: if s.inv > 0.0 { 1.0 } else { 0.0 }, bars: s.bars, fade: s.fade, ..Default::default() };
         let (x, y) = v.to_screen(s.rad_at.0, s.rad_at.1); f.ctr = (x / 1280.0, y / 720.0);
         for (i, w) in s.waves.iter().enumerate().take(4) { let (x, y) = v.to_screen(w.x, w.y); let p = w.t / 0.5; f.waves[i] = [x / 1280.0, y / 720.0, 0.02 + p.powf(0.7) * 0.62 * w.k.min(1.4), (1.0 - p) * (1.0 - p) * w.k]; }
         f
     }
 
     /// The live screens in the cave.
-    fn draw_tvs(&mut self, c: &mut Ctx, set: &Set3D) {
+    pub fn draw_tvs(&mut self, c: &mut Ctx, set: &Set3D) {
         if self.t - self.vis.tv_t < 0.05 && self.t >= self.vis.tv_t { return; } self.vis.tv_t = self.t;
         c.begin_offscreen(set.tv, false);
         for i in 0..8 { c.save(); c.translate((i % 4) as f32 * 128.0, (i / 4) as f32 * 96.0); c.scale(128.0 / 76.0, 96.0 / 45.0); self.draw_tv(c, 0.0, 0.0, 76.0, 45.0, i, self.t); c.restore(); }
@@ -140,7 +143,7 @@ impl Game {
         if !self.set_ready(c) { return false; }
         let Some(mut set) = self.vis.set.take() else { return false };
         let dt = self.dt.min(0.05); self.step_vis(dt); let v = self.step_view(if self.paused { 0.0 } else { dt });
-        set.pace(self.vis.real_dt);
+        set.pace(self.vis.real_dt); set.quality(self.settings.gfx);
         let ok = self.compose(c, &mut set, &v); self.vis.set = Some(set);
         if !ok { self.vis.failed = true; }
         ok
@@ -150,7 +153,7 @@ impl Game {
         let stage = self.stage_current(); if stage == "cave" { self.draw_tvs(c, set); }
         c.begin_offscreen(layer, true); c.scale(layer.w as f32 / 1280.0, layer.h as f32 / 720.0); v.apply(c); self.draw_bodies(c); c.end_offscreen();
         let lamps = self.fight_lamps();
-        let shot = Shot { stage, view: *v, t: self.t, dt: self.dt, hype: self.vis.hype, dim: 0.0, blur: 0.55, flashes: &lamps, actors: true, fans: true };
+        let shot = Shot { stage, view: *v, t: self.t, dt: self.dt, hype: self.vis.hype, dim: 0.0, blur: self.vis.direct.map(|d| d.1).unwrap_or(0.55), flashes: &lamps, actors: true, fans: true };
         let Some((bg, lit)) = set.render(c, &shot) else { return false };
         c.draw_image_wh(bg, 0.0, 0.0, 1280.0, 720.0);
         c.save(); v.apply(c);

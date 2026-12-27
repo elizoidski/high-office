@@ -206,11 +206,15 @@ fn chip(c: &mut Ctx, text: &str, x: f32, y: f32, col: &str, fg: &str) -> f32 {
 fn style_col(s: &str) -> &'static str { match s { "rushdown" => "#ff4d6d", "zoner" => "#5ad1ff", "grappler" => ORANGE, _ => GREEN } }
 
 // ---------------------------------------------------------------- state
+const LOGO_W: f32 = 860.0;
+const LOGO_H: f32 = 440.0;
 #[derive(Clone, Debug)]
 pub struct Ann { pub text: String, pub sub: String, pub dur: f32, pub t: f32 }
 
 #[derive(Clone, Copy, Default)]
-struct Side { init: bool, shown: f32, trail: f32, hold: f32, flash: f32, combo: i32, combo_show: f32, combo_pop: f32 }
+struct Side { init: bool, shown: f32, trail: f32, hold: f32, flash: f32, combo: i32, combo_show: f32, combo_pop: f32, dmg: f32, style: f32, rank: usize, rank_t: f32 }
+/// style points where each combo rank starts (see `combo_rank`)
+const RANK_AT: [f32; 7] = [0.0, 45.0, 85.0, 130.0, 185.0, 250.0, 330.0];
 fn mk_side() -> Side { Side { shown: 1.0, trail: 1.0, ..Default::default() } }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -236,7 +240,7 @@ pub struct Ui {
     hud: [Side; 2],
     wisps: Vec<Wisp>, wisp_acc: f32, confetti: Vec<Conf>,
     hits: Vec<Hit>, pending: Option<Hit>, swallow: bool,
-    glow_cache: HashMap<String, Spr>, neon_cache: HashMap<String, Spr>, frame_img: Option<Img>, ss: f32, puff: Option<Img>,
+    glow_cache: HashMap<String, Spr>, neon_cache: HashMap<String, Spr>, frame_img: Option<Img>, glint: Option<Img>, ss: f32, puff: Option<Img>,
     portraits: HashMap<(&'static str, i32, i8, bool), Img>,
 }
 
@@ -319,22 +323,6 @@ impl Ui {
         let s = Spr { img, w, h, pad };
         self.neon_cache.insert(key, s);
         s
-    }
-    fn neon_frame(&mut self, c: &mut Ctx) -> Img {
-        if let Some(i) = self.frame_img { return i; }
-        let ss = self.ss;
-        let img = c.create_image((660.0 * ss).ceil() as u32, (330.0 * ss).ceil() as u32);
-        c.begin_offscreen(img, true);
-        c.scale(ss, ss);
-        c.line_join("round");
-        c.shadow_color(ORANGE); c.shadow_blur(22.0 * ss); c.stroke_style(ORANGE); c.line_width(5.0);
-        rr(c, 30.0, 30.0, 600.0, 270.0, 28.0); c.stroke(); c.shadow_blur(10.0 * ss); c.stroke();
-        c.shadow_blur(0.0); c.stroke_style("rgba(255,240,220,0.9)"); c.line_width(1.6); c.stroke();
-        c.fill_style("#8a8f98");
-        for (px, py) in [(52.0, 52.0), (608.0, 52.0), (52.0, 278.0), (608.0, 278.0)] { c.begin_path(); c.circle(px, py, 4.0); c.fill(); }
-        c.end_offscreen();
-        self.frame_img = Some(img);
-        img
     }
     fn portrait_img(&mut self, c: &mut Ctx, def: &'static Def, size: f32, facing: f32, locked: bool) -> Img {
         let size = size.round().max(8.0) as i32;
@@ -551,7 +539,7 @@ const SCROLL_MIN: f32 = 2.6;
 const SCROLL_MAX: f32 = 16.4;
 
 #[derive(Clone, Copy, PartialEq)]
-enum TAct { NewRun, Continue, Lan, Garage, HowTo, Roster, Diff, Stage }
+enum TAct { NewRun, Continue, Lan, Garage, HowTo, Roster, Diff, Stage, Gfx }
 struct TItem { label: String, act: TAct, cyc: bool }
 fn stage_opts() -> Vec<&'static str> { let mut v = vec!["ladder", "random"]; v.extend(MAP_ORDER.iter().copied()); v }
 fn stage_label(v: &str) -> String {
@@ -570,6 +558,7 @@ impl Game {
         v.push(TItem { label: "HOW TO PLAY".into(), act: TAct::HowTo, cyc: false });
         v.push(TItem { label: "THE ROSTER".into(), act: TAct::Roster, cyc: false });
         v.push(TItem { label: format!("DIFFICULTY: {}", self.settings.difficulty.to_uppercase()), act: TAct::Diff, cyc: true });
+        v.push(TItem { label: format!("GRAPHICS: {}", ["AUTO 3D", "FULL 3D", "LIGHT 3D", "CLASSIC FLAT"][self.settings.gfx.min(3) as usize]), act: TAct::Gfx, cyc: true });
         v.push(TItem { label: format!("STAGE: {}", stage_label(&self.settings.stage)), act: TAct::Stage, cyc: true });
         v
     }
@@ -584,6 +573,7 @@ impl Game {
                 let i = l.iter().position(|x| *x == self.settings.stage).unwrap_or(0) as i32;
                 self.settings.stage = l[(i + d).rem_euclid(l.len() as i32) as usize].to_string();
             }
+            TAct::Gfx => { self.settings.gfx = (self.settings.gfx as i32 + d).rem_euclid(4) as u8; if self.settings.gfx != 3 { self.vis.failed = false; } }
             _ => return,
         }
         self.save();
@@ -596,7 +586,7 @@ impl Game {
             TAct::Garage => self.open_garage = true,
             TAct::HowTo => self.to_howto(),
             TAct::Roster => self.to_roster(),
-            TAct::Diff | TAct::Stage => self.cycle_setting(act, 1),
+            TAct::Diff | TAct::Stage | TAct::Gfx => self.cycle_setting(act, 1),
         }
     }
     fn run_act(&mut self, a: Act) {
@@ -686,7 +676,9 @@ impl Game {
             if frac >= h.trail { h.trail = frac; } else if h.hold > 0.0 { h.hold -= dt; } else { h.trail = frac.max(h.trail - dt * 0.5); }
             h.flash = (h.flash - dt * 4.0).max(0.0);
             let cb = f.combo;
-            if cb >= 2 { if cb != h.combo { h.combo_pop = 1.0; } h.combo = cb; h.combo_show = 1.1; } else { h.combo_show = (h.combo_show - dt).max(0.0); }
+            if cb >= 2 { if cb != h.combo { h.combo_pop = 1.0; } h.combo = cb; h.combo_show = 1.5; h.dmg = f.combo_dmg; h.style = f.style;
+                let r = RANK_AT.iter().filter(|s| f.style >= **s).count(); if r > h.rank { h.rank_t = 1.0; } h.rank = r; } else { h.combo_show = (h.combo_show - dt).max(0.0); if h.combo_show <= 0.0 { h.rank = 0; } }
+            h.rank_t = (h.rank_t - dt * 2.6).max(0.0);
             h.combo_pop = (h.combo_pop - dt * 4.0).max(0.0);
         }
     }
@@ -713,13 +705,18 @@ impl Game {
         let st = self.state_t;
         match self.state {
             "title" => {
+                // before the menu is out, any button brings it out
+                if let Some(r) = self.reel.as_mut() { if self.vis.set.is_some() && self.settings.gfx != 3 {
+                    if self.input.any_pressed() || self.ui.pending.is_some() { r.idle = 0.0; if !r.menu_on { r.menu_on = true; r.boot = r.boot.max(5.5); r.slam = true; self.ui.pending = None; play("confirm"); return; } }
+                    if !r.menu_on { return; }
+                } }
                 let items = self.title_items();
                 let n = items.len();
                 if self.ui.title_sel >= n { self.ui.title_sel = 0; }
                 if p(self, A::Up) { self.ui.title_sel = (self.ui.title_sel + n - 1) % n; play("select"); }
                 if p(self, A::Down) { self.ui.title_sel = (self.ui.title_sel + 1) % n; play("select"); }
                 let it = &items[self.ui.title_sel];
-                let cyc = matches!(it.act, TAct::Diff | TAct::Stage);
+                let cyc = it.cyc;
                 if cyc && (p(self, A::Left) || p(self, A::Right)) { let d = if p(self, A::Left) { -1 } else { 1 }; self.cycle_setting(it.act, d); play("select"); }
                 else if conf && st > 0.2 { play("confirm"); self.run_title(it.act); }
             }
@@ -846,48 +843,77 @@ impl Game {
     }
 
     // ---------------------------------------------------------------- TITLE
-    fn draw_logo(&mut self, c: &mut Ctx, cx: f32, top: f32) {
-        let t = self.t;
-        let flick = if (t * 53.1).sin() + (t * 31.7).sin() > 1.86 { 0.35 } else { 1.0 };
+    /// The name of the game in thick 3D letters, painted once at the window's resolution.
+    fn logo_art(&mut self, c: &mut Ctx) -> Img {
         self.ui.sync_scale(c);
-        c.save(); c.global_alpha(0.9); c.fill_style("#07080c"); rr(c, cx - 300.0, top + 30.0, 600.0, 270.0, 28.0); c.fill(); c.restore();
-        let fr = self.ui.neon_frame(c);
-        c.save(); c.global_alpha(0.85 + 0.15 * (t * 2.1).sin()); c.draw_image_wh(fr, cx - 330.0, top, 660.0, 330.0); c.restore();
-        let hi = self.ui.neon_sprite(c, "HIGH", 112.0, GREEN);
-        c.save(); c.global_alpha(0.88 + 0.12 * (t * 3.0).sin()); c.draw_image_wh(hi.img, self.ui.snap(cx - hi.w / 2.0), self.ui.snap(top + 112.0 - hi.h / 2.0), hi.w, hi.h); c.restore();
-        let of = self.ui.neon_sprite(c, "OFFICE", 84.0, MAGENTA);
-        c.save(); c.global_alpha(flick); c.draw_image_wh(of.img, self.ui.snap(cx - of.w / 2.0), self.ui.snap(top + 214.0 - of.h / 2.0), of.w, of.h); c.restore();
-        self.ui.glow(c, "THE MANCAVE LADDER", cx, top + 274.0, 22.0, ORANGE, ORANGE, gblur(10.0));
+        if let Some(i) = self.ui.frame_img { return i; }
+        let ss = self.ui.ss; let img = c.create_image((LOGO_W * ss).ceil() as u32, (LOGO_H * ss).ceil() as u32);
+        c.begin_offscreen(img, true); c.scale(ss, ss); c.translate(LOGO_W / 2.0, LOGO_H / 2.0); c.rotate(-0.055); c.translate(-LOGO_W / 2.0, -LOGO_H / 2.0);
+        c.text_align("center"); c.text_baseline("middle"); c.line_join("round");
+        for (word, size, y, side0, side1, rim, face) in [("OFFICE", 118.0, 304.0, "#7a0f6a", "#22031f", "#ffe3fa", ["#ffd9f6", "#ff4fdc", "#c4149f", "#ff7be8"]), ("HIGH", 196.0, 146.0, "#0f7a3e", "#02200f", "#f3ffe6", ["#f2ffd0", "#5dff7f", "#12b551", "#8dffa0"])] {
+            c.font(&fd(size)); let cx = LOGO_W / 2.0; let deep = (size * 0.17) as i32;
+            c.shadow_color("rgba(0,0,0,0.85)"); c.shadow_blur(26.0 * ss); c.fill_style("#000000"); c.fill_text(word, cx + 10.0, y + deep as f32 + 12.0); c.shadow_blur(0.0);
+            for i in (0..=deep).rev() { let k = i as f32 / deep as f32; let col = mix(side0, side1, k); c.stroke_style(col); c.fill_style(col); c.line_width(size * 0.085); let (x, yy) = (cx + i as f32 * 0.42, y + i as f32); c.stroke_text(word, x, yy); }
+            c.stroke_style(rim); c.line_width(size * 0.085); c.stroke_text(word, cx, y);
+            c.stroke_style(mix(side1, "#000000", 0.3)); c.line_width(size * 0.035); c.stroke_text(word, cx, y);
+            c.fill_style(lin(0.0, y - size * 0.40, 0.0, y + size * 0.40).stop(0.0, face[0]).stop(0.48, face[1]).stop(0.52, face[2]).stop(1.0, face[3])); c.fill_text(word, cx, y);
+        }
+        c.end_offscreen(); self.ui.frame_img = Some(img); img
+    }
+    /// The logo, `s` times its full size, with a glow behind it and a glint running across.
+    fn draw_logo(&mut self, c: &mut Ctx, cx: f32, cy: f32, s: f32, a: f32) {
+        let t = self.t; let art = self.logo_art(c); let (w, h) = (LOGO_W * s, LOGO_H * s);
+        c.save(); c.comp("lighter"); let p = 0.5 + 0.5 * (t * 1.7).sin();
+        for (dy, r, col) in [(-0.14, 0.62, "rgba(40,255,110,"), (0.22, 0.50, "rgba(255,40,210,")] { let y = cy + dy * h; let r = r * w; c.global_alpha(a); c.save(); c.translate(cx, y); c.scale(1.0, 0.42);
+            c.fill_style(rad(0.0, 0.0, 0.0, 0.0, 0.0, r).stop(0.0, format!("{col}{:.3})", 0.20 + 0.07 * p).as_str()).stop(1.0, format!("{col}0)").as_str())); c.fill_rect(-r, -r, r * 2.0, r * 2.0); c.restore(); }
+        c.restore();
+        c.save(); c.global_alpha(a); c.draw_image_wh(art, cx - w / 2.0, cy - h / 2.0, w, h); c.restore();
+        // the glint: a white band kept inside the letters
+        let g = (t % 5.2) / 0.9; if g < 1.0 {
+            let ss = self.ui.ss; let lay = match self.ui.glint { Some(i) if i.w == art.w && i.h == art.h => i, old => { if let Some(o) = old { c.delete_later(o); } let i = c.create_image(art.w, art.h); self.ui.glint = Some(i); i } };
+            c.begin_offscreen(lay, true); c.scale(ss, ss); c.draw_image_wh(art, 0.0, 0.0, LOGO_W, LOGO_H); c.comp("source-in"); let x = -160.0 + g * (LOGO_W + 320.0);
+            c.fill_style(lin(x - 90.0, 0.0, x + 90.0, 60.0).stop(0.0, "rgba(255,255,255,0)").stop(0.5, "rgba(255,255,255,0.85)").stop(1.0, "rgba(255,255,255,0)")); c.fill_rect(0.0, 0.0, LOGO_W, LOGO_H); c.end_offscreen();
+            c.save(); c.comp("lighter"); c.global_alpha(a); c.draw_image_wh(lay, cx - w / 2.0, cy - h / 2.0, w, h); c.restore();
+        }
     }
     fn draw_title(&mut self, c: &mut Ctx) {
-        self.backdrop(c, 0.3);
-        c.fill_style(rad(330.0, 640.0, 20.0, 330.0, 500.0, 400.0).stop(0.0, "rgba(255,179,71,0.32)").stop(1.0, "rgba(255,179,71,0)")); c.fill_rect(0.0, 0.0, W, H);
-        c.fill_style(lin(560.0, 0.0, W, 0.0).stop(0.0, "rgba(13,15,20,0)").stop(0.3, "rgba(13,15,20,0.55)").stop(1.0, "rgba(13,15,20,0.78)"));
-        c.fill_rect(560.0, 0.0, W - 560.0, H);
-        let pd = player_def();
-        let enter = ease_out_cubic(clamp(self.state_t / 0.6, 0.0, 1.0));
-        shadow_ellipse(c, 330.0, 702.0, 150.0, 20.0, 0.5);
-        fighter(c, Some(pd), "intro", 330.0 - (1.0 - enter) * 220.0, 702.0, 2.0, 1.0, DrawOpts { alpha: enter, ..Default::default() }, (self.t * 0.5) % 1.0, self.t);
-        c.save(); c.global_alpha(enter);
-        slant(c, 120.0, 640.0, 400.0, 44.0, 14.0); c.fill_style("rgba(31,111,235,0.85)"); c.fill();
-        let you = format!("YOU ARE {}", pd.name.to_uppercase());
-        let fs = fit_size(c, &you, 360.0, 17.0, 10.0, &fd_fn);
-        txt(c, &you, 320.0, 656.0, &fd(fs), "#fff", "center", None, 0.0);
-        txt(c, pd.title, 320.0, 676.0, &fb(12.0, 600), "#dbe7ff", "center", None, 0.0);
-        c.restore();
-        self.ui.draw_wisps(c);
-        self.draw_logo(c, 880.0, -8.0);
-
+        let film = self.draw_reel(c); if !film { self.backdrop(c, 0.3); }
+        let (boot, m, at) = self.reel.as_ref().filter(|_| film).map(|r| (r.boot, r.menu, r.attract)).unwrap_or((99.0, 1.0, 0.0));
+        // the menu side of the picture is darkened so the words read over any scene
+        if m > 0.01 { c.save(); c.global_alpha(m); c.fill_style(lin(480.0, 0.0, W, 0.0).stop(0.0, "rgba(5,6,10,0)").stop(0.42, "rgba(5,6,10,0.62)").stop(1.0, "rgba(5,6,10,0.86)")); c.fill_rect(480.0, 0.0, W - 480.0, H); c.restore(); }
+        if !film { self.ui.draw_wisps(c); }
+        // who is fighting, and where
+        if let Some((a, b, stage, t)) = self.reel.as_ref().filter(|_| film).map(|r| r.names()) {
+            let k = ease_out_cubic(clamp((t - 0.5) / 0.5, 0.0, 1.0)); let x = 44.0 - (1.0 - k) * 260.0; let y = 600.0;
+            c.save(); c.global_alpha(k * if boot < 5.4 { clamp((boot - 3.6) / 0.6, 0.0, 1.0) } else { 1.0 });
+            let line = format!("{a}  VS  {b}"); c.font(&fd(21.0)); let w = c.measure(&line) + 46.0; let place = stage_label(stage); c.font(&fd(12.0)); let w2 = c.measure(&place) + 40.0;
+            slant(c, x, y, w, 36.0, 12.0); c.fill_style("rgba(8,9,14,0.82)"); c.fill(); slant(c, x, y, 16.0, 36.0, 12.0); c.fill_style(GREEN); c.fill();
+            txt(c, &line, x + 26.0, y + 19.0, &fd(21.0), "#ffffff", "left", None, 0.0);
+            slant(c, x - 8.0, y + 40.0, w2, 20.0, 7.0); c.fill_style(MAGENTA); c.fill(); txt(c, &place, x + 10.0, y + 50.5, &fd(12.0), "#ffffff", "left", None, 0.0);
+            c.restore();
+        }
+        // the first seconds: a film credit, then the title lands
+        const SLAM: f32 = 2.75;
+        if boot < SLAM && film { let k = clamp((boot - 0.7) / 0.4, 0.0, 1.0) * clamp((SLAM - 0.35 - boot) / 0.3, 0.0, 1.0); c.save(); c.global_alpha(k); txt(c, "THE G20 REGRETS TO PRESENT", 640.0, 640.0, &fd(20.0), "#f4f1e6", "center", Some("rgba(0,0,0,0.8)"), 5.0); c.restore(); }
+        if boot >= SLAM {
+            if film { if let Some(r) = self.reel.as_mut() { if !r.slam { r.slam = true; self.reel_jolt(); if boot < 90.0 { play("ko"); } } } }
+            let k = clamp((boot - SLAM) / 0.22, 0.0, 1.0); let e = ease_in_out(m); let settle = 1.0 + 0.05 * (-(boot - SLAM).max(0.0) * 5.0).exp() * ((boot - SLAM) * 26.0).cos();
+            let s = lerp(1.0, 0.60, e) * (1.0 + (1.0 - k).powi(2) * 2.4) * settle;
+            let (hx, hy, hs) = (lerp(640.0, 1106.0, at), lerp(318.0, 590.0, at), lerp(1.0, 0.36, at)); // where it rests with no menu out
+            self.draw_logo(c, lerp(hx, 902.0, e), lerp(hy, 158.0, e), s * lerp(hs, 1.0, e), k);
+            if m < 0.98 && boot > SLAM + 0.9 && (self.t * 4.0).sin() > -0.4 { c.save(); c.global_alpha(1.0 - m); txt(c, "PRESS ANY BUTTON", 640.0, lerp(580.0, 632.0, at), &fd(24.0), YELLOW, "center", Some("rgba(0,0,0,0.85)"), 6.0); c.restore(); }
+        }
+        if m < 0.02 { return; }
         let items = self.title_items();
         if self.ui.title_sel >= items.len() { self.ui.title_sel = 0; }
-        // the menu fits between the sign (ends at y 292) and the footer lines (start at y 660)
-        let top = 308.0;
-        let step = ((654.0 - top) / items.len() as f32).min(46.0); let ih = step - 6.0;
+        // the menu fits between the title (ends at y 300) and the footer lines (start at y 662)
+        let top = 306.0;
+        let step = ((650.0 - top) / items.len() as f32).min(46.0); let ih = step - 5.0;
         for (i, it) in items.iter().enumerate() {
             let y = top + i as f32 * step;
-            let a = ease_out_cubic(clamp((self.state_t - 0.15 - i as f32 * 0.07) / 0.35, 0.0, 1.0));
-            let (x, sel) = (680.0 + (1.0 - a) * 90.0, i == self.ui.title_sel);
-            let fs = if it.cyc { fit_size(c, &it.label, 290.0, 18.0, 10.0, &fd_fn) } else { 22.0 };
+            let a = ease_out_cubic(clamp(m * 1.7 - 0.07 * i as f32, 0.0, 1.0));
+            let (x, sel) = (702.0 + (1.0 - a) * 150.0, i == self.ui.title_sel);
+            let fs = if it.cyc { fit_size(c, &it.label, 290.0, 17.0, 10.0, &fd_fn) } else { 21.0 };
             self.menu_item(c, x, y, 400.0, ih, &it.label, sel, a, fs);
             if it.cyc { // left/right arrows at the two ends of the button
                 c.save(); c.mul_alpha(a); c.fill_style(if sel { "#12141a" } else { ORANGE });
@@ -895,12 +921,13 @@ impl Game {
                 for (ax, d) in [(x + 38.0, -1.0), (x + 362.0, 1.0)] { c.begin_path(); c.move_to(ax + 6.0 * d, m); c.line_to(ax - 5.0 * d, m - 7.0); c.line_to(ax - 5.0 * d, m + 7.0); c.close_path(); c.fill(); }
                 c.restore();
             }
-            self.ui.add_hit(680.0, y, 400.0, ih, Some(Sel::Title(i)), Some(Act::Title(i)), true);
+            if m > 0.4 { self.ui.add_hit(702.0, y, 400.0, ih, Some(Sel::Title(i)), Some(Act::Title(i)), true); }
         }
-        let by = top + items.len() as f32 * step + 7.0;
-        if self.best > 0 { txt(c, &format!("BEST CLIMB: RUNG {} / 20", self.best + 1), 880.0, by, &fd(13.0), ORANGE, "center", None, 0.0); }
-        txt(c, "↑ ↓ SELECT    ENTER / CLICK CONFIRM", 880.0, by + 20.0, &fb(13.0, 600), "#8a8f98", "center", None, 0.0);
-        txt(c, "A parody. Cartoon slapstick only — nobody gets hurt, everybody just naps.", 880.0, H - 17.0, &fb(12.0, 400), "rgba(200,205,212,0.75)", "center", None, 0.0);
+        c.save(); c.global_alpha(m);
+        let foot = if self.best > 0 { format!("BEST CLIMB: RUNG {} / 20    •    ↑ ↓ SELECT    ENTER CONFIRM", self.best + 1) } else { "↑ ↓ SELECT    ENTER / CLICK CONFIRM".to_string() };
+        txt(c, &foot, 902.0, 662.0, &fb(13.0, 600), "#b9bec8", "center", None, 0.0);
+        txt(c, "A parody. Cartoon slapstick only — nobody gets hurt, everybody just naps.", 44.0, H - 19.0, &fb(12.0, 400), "rgba(210,214,222,0.8)", "left", None, 0.0);
+        c.restore();
     }
 
     // ---------------------------------------------------------------- HOW TO PLAY
@@ -1514,13 +1541,33 @@ impl Game {
     fn combo_hud(&mut self, c: &mut Ctx, side: usize) {
         let h = self.ui.hud[side];
         if h.combo_show <= 0.0 || h.combo < 2 { return; }
-        let a = clamp(h.combo_show / 0.3, 0.0, 1.0);
-        let s = 1.0 + h.combo_pop * 0.5;
-        let x = if side == 0 { 60.0 } else { W - 60.0 };
-        let al = if side == 0 { "left" } else { "right" };
-        self.ui.glow(c, &format!("{} HITS", h.combo), x, 250.0, 54.0, YELLOW, MAGENTA, GlowO { align: al, scale: s, alpha: a, blur: Some(16.0), ..Default::default() });
-        c.save(); c.global_alpha(a);
-        txt(c, "COMBO", x + if side == 0 { 6.0 } else { -6.0 }, 292.0, &fd(16.0), "#ffffff", al, Some("rgba(0,0,0,0.8)"), 4.0);
+        let out = 1.0 - clamp(h.combo_show / 0.28, 0.0, 1.0); let a = 1.0 - out;
+        let dir = if side == 0 { 1.0 } else { -1.0 }; let left = side == 0;
+        let x = if left { 34.0 } else { W - 34.0 } - dir * out * out * 120.0; let y = 168.0;
+        let at = |dx: f32| x + dir * dx; let al = if left { "left" } else { "right" };
+        let (rk, call, col) = crate::fighter::combo_rank(h.style); let live = h.combo_show > 1.2;
+        let r = h.rank.clamp(1, 7); let next = if r < 7 { clamp((h.style - RANK_AT[r - 1]) / (RANK_AT[r] - RANK_AT[r - 1]), 0.0, 1.0) } else { 1.0 };
+        c.save(); c.mul_alpha(a);
+        // backing plate, fading out towards the middle of the screen
+        c.fill_style(lin(at(-40.0), 0.0, at(300.0), 0.0).stop(0.0, "rgba(6,7,12,0.82)").stop(0.65, "rgba(6,7,12,0.5)").stop(1.0, "rgba(6,7,12,0)"));
+        c.begin_path(); c.move_to(at(-40.0), y); c.line_to(at(300.0), y); c.line_to(at(276.0), y + 108.0); c.line_to(at(-40.0), y + 108.0); c.close_path(); c.fill();
+        c.fill_style(col); c.begin_path(); c.move_to(at(-12.0), y); c.line_to(at(-5.0), y); c.line_to(at(-5.0), y + 108.0); c.line_to(at(-12.0), y + 108.0); c.close_path(); c.fill();
+        c.restore();
+        // hits
+        let num = h.combo.to_string(); let fs = 74.0; let s = 1.0 + h.combo_pop * h.combo_pop * 0.45;
+        c.font(&fd(fs)); let nw = c.measure(&num);
+        c.font(&fd(26.0)); let hw = c.measure("HITS"); let (nx, hx) = if left { (6.0, 16.0 + nw) } else { (16.0 + hw, 6.0) };
+        self.ui.glow(c, &num, at(nx), y + 42.0, fs, "#ffffff", col, GlowO { align: al, scale: s, alpha: a, blur: Some(14.0), ..Default::default() });
+        self.ui.glow(c, "HITS", at(hx), y + 54.0, 26.0, YELLOW, ORANGE, GlowO { align: al, alpha: a, blur: Some(6.0), ..Default::default() });
+        // rank letter, slamming in when it goes up
+        let rs = 1.0 + h.rank_t * h.rank_t * 1.3; let rx = at(196.0 + if nw > 90.0 { nw - 90.0 } else { 0.0 });
+        self.ui.glow(c, rk, rx + dir * 26.0, y + 40.0, if rk.len() > 1 { 46.0 } else { 58.0 }, col, col, GlowO { scale: rs, alpha: a, blur: Some(18.0), ..Default::default() });
+        c.save(); c.mul_alpha(a);
+        // progress to the next rank, damage, call-out
+        let (bw, by) = (170.0, y + 80.0); let bar = |c: &mut Ctx, k: f32| { let (x0, x1) = (at(6.0), at(6.0 + bw * k)); c.begin_path(); c.move_to(x0, by); c.line_to(x1, by); c.line_to(x1 - dir * 4.0, by + 7.0); c.line_to(x0, by + 7.0); c.close_path(); c.fill(); };
+        c.fill_style("rgba(255,255,255,0.16)"); bar(c, 1.0); c.fill_style(lin(at(6.0), 0.0, at(6.0 + bw), 0.0).stop(0.0, col).stop(1.0, "#ffffff")); if next > 0.02 { bar(c, next); }
+        txt(c, &format!("{} DAMAGE", h.dmg.round() as i32), at(6.0), y + 98.0, &fd(13.0), "#e9ecf1", al, Some("rgba(0,0,0,0.8)"), 3.0);
+        txt(c, call, rx + dir * 26.0, y + 82.0, &fd(if live { 14.0 } else { 16.0 }), col, "center", Some("rgba(0,0,0,0.85)"), 4.0);
         c.restore();
     }
     fn timer_hud(&self, c: &mut Ctx) {

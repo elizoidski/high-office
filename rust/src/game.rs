@@ -15,9 +15,9 @@ pub const H: f32 = 720.0;
 pub struct Cam { pub x: f32, pub shake: f32, pub zoom: f32, pub zoom_target: f32 }
 
 #[derive(Clone, Debug)]
-pub struct Settings { pub difficulty: &'static str, pub stage: String, pub muted: bool, /// use the original flat stages (slow graphics)
-    pub flat: bool }
-impl Default for Settings { fn default() -> Self { Settings { difficulty: "normal", stage: "ladder".into(), muted: false, flat: false } } }
+pub struct Settings { pub difficulty: &'static str, pub stage: String, pub muted: bool, /// 0 = 3D, as detailed as the PC can keep smooth, 1 = 3D always at its best, 2 = light 3D, 3 = the original flat stages
+    pub gfx: u8 }
+impl Default for Settings { fn default() -> Self { Settings { difficulty: "normal", stage: "ladder".into(), muted: false, gfx: 0 } } }
 pub const DIFFS: [&str; 4] = ["easy", "normal", "hard", "nightmare"];
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -42,6 +42,8 @@ pub struct Game {
     /// smoothed animation state, one per fighter (drawing only: never part of the simulation)
     pub rigs: [crate::anim::Rig; 2],
     pub vis: crate::view::Vis,
+    /// the film behind the title screen; `is_reel` marks the game that film runs in
+    pub reel: Option<Box<crate::reel::Reel>>, pub is_reel: bool,
 }
 
 /// Set by the screenshot test mode: nothing is written to disk.
@@ -59,7 +61,7 @@ impl Game {
             cb: CombatS { impact_frames: true, ..Default::default() }, stash: Stash::default(), input: Input::default(), remote: Remote::default(),
             ui: Default::default(), stage: Default::default(), fin: Default::default(),
             fight_called: false, hotboxed: false, greened_now: false, over_delay: 2.2, ladder_save: None, quit: false, open_garage: false, fight_seq: 0,
-            ml: Default::default(), cheats: Default::default(), garage: None, garage_script: None, net: Default::default(), rigs: Default::default(), vis: Default::default(),
+            ml: Default::default(), cheats: Default::default(), garage: None, garage_script: None, net: Default::default(), rigs: Default::default(), vis: Default::default(), reel: None, is_reel: false,
         };
         g.load();
         g.opponent = roster::ladder().get(g.ladder_index);
@@ -75,6 +77,7 @@ impl Game {
                 "best" => self.best = v.trim().parse::<usize>().unwrap_or(0).min(19),
                 "difficulty" => if let Some(d) = DIFFS.iter().find(|d| **d == v.trim()) { self.settings.difficulty = d; },
                 "stage" => self.settings.stage = v.trim().to_string(),
+                "graphics" => self.settings.gfx = v.trim().parse::<u8>().unwrap_or(0).min(3),
                 "muted" => self.settings.muted = v.trim() == "1",
                 "greened" => self.greened = v.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
                 _ => {}
@@ -82,11 +85,11 @@ impl Game {
         }
     }
     pub fn save(&self) {
-        if test_mode() { return; }
+        if test_mode() || self.is_reel { return; }
         let (diff, stage) = self.net_saved().map(|(d, s)| (*d, s.as_str())).unwrap_or((self.settings.difficulty, self.settings.stage.as_str()));
         let gr: Vec<String> = self.greened.iter().map(|x| x.to_string()).collect();
-        let s = format!("best={}\ndifficulty={}\nstage={}\nmuted={}\ngreened={}\n", self.best, diff, stage,
-            if self.settings.muted { 1 } else { 0 }, gr.join(","));
+        let s = format!("best={}\ndifficulty={}\nstage={}\nmuted={}\ngraphics={}\ngreened={}\n", self.best, diff, stage,
+            if self.settings.muted { 1 } else { 0 }, self.settings.gfx, gr.join(","));
         plat::store("save.txt", &s);
     }
 
@@ -347,7 +350,7 @@ impl Game {
     }
     /// A frame nobody looks at (fast-forward for screenshots).
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn frame_unseen(&mut self, dt: f32, pads: [bool; crate::input::NA]) { self.t += dt; self.dt = dt; self.state_t += dt; self.input.begin_frame(self.t, pads); self.sim_step(dt); self.cb.hits.clear(); }
+    pub fn frame_unseen(&mut self, dt: f32, pads: [bool; crate::input::NA]) { self.t += dt; self.dt = dt; self.state_t += dt; self.input.begin_frame(self.t, pads); self.sim_step(dt); self.cb.hits.clear(); if self.state == "title" { self.reel_skip(dt); } }
     /// Input -> update, with no drawing (also one LAN lockstep tick).
     pub fn sim_step(&mut self, dt: f32) {
         if self.state == "fight" && (self.input.pressed(A::Pause) || self.input.pressed(A::Back)) && self.fight_phase != "over" && !self.versus_guest_lock() {

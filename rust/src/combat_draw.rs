@@ -33,6 +33,15 @@ fn star_path(c: &mut Ctx, cx: f32, cy: f32, rx: f32, ry: f32, n: i32, inner: f32
     }
     c.close_path();
 }
+fn ease_out(x: f32) -> f32 { let u = 1.0 - clamp(x, 0.0, 1.0); 1.0 - u * u * u }
+/// A blade of light swept from angle `a0` to `a1`: thin at the tail, full near the leading edge, pointed at both ends.
+fn crescent(c: &mut Ctx, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, thick: f32, facing: f32) {
+    const N: i32 = 22; c.begin_path();
+    let at = |u: f32, rr: f32| { let a = a0 + (a1 - a0) * u; (cx + facing * a.cos() * rr, cy + a.sin() * rr) };
+    for i in 0..=N { let (x, y) = at(i as f32 / N as f32, r); if i == 0 { c.move_to(x, y); } else { c.line_to(x, y); } }
+    for i in (0..=N).rev() { let u = i as f32 / N as f32; let w = u.powf(1.4) * ((1.0 - u) * 7.0).min(1.0).sqrt(); let (x, y) = at(u, (r - thick * w).max(2.0)); c.line_to(x, y); }
+    c.close_path();
+}
 fn tint_of(hue: f32, amt: f32) -> [f32; 4] { let k = hsl(hue, 95.0, 60.0); [k.r * 255.0, k.g * 255.0, k.b * 255.0, amt] }
 fn fx_color(f: &Fighter) -> &'static str { if f.super_def.color.is_empty() { "#7fe9ff" } else { f.super_def.color } }
 
@@ -62,44 +71,37 @@ impl Game {
         let d = a.d; let t = f.state_t;
         if t < d.s || t > d.s + d.a + 0.09 { return; }
         let p = clamp((t - d.s) / (d.a + 0.09), 0.0, 1.0); let k = f.sz; let col = fx_color(f);
-        c.save();
+        c.save(); c.comp("lighter");
         if let Some((_, s0)) = SLASH.iter().find(|(n, _)| *n == f.state) {
             let (cx, cy, r) = (f.x + f.facing * 18.0 * k, f.y - s0[3] * k, s0[2] * k);
-            let head = s0[0] + (s0[1] - s0[0]) * (p * 1.7).min(1.0);
-            let tail = s0[0] + (s0[1] - s0[0]) * (p * 1.7 - 0.75).max(0.0);
-            let fade = 1.0 - (p - 0.55).max(0.0) / 0.45;
-            let n = 14;
-            c.line_cap("round");
-            for i in 0..n {
-                let u0 = tail + (head - tail) * (i as f32 / n as f32);
-                let u1 = tail + (head - tail) * ((i + 1) as f32 / n as f32);
-                let w = (i + 1) as f32 / n as f32;
-                let pt = |u: f32| (cx + f.facing * u.cos() * r, cy + u.sin() * r);
-                let (a0, b0) = (pt(u0), pt(u1));
-                c.global_alpha(fade * w * 0.55); c.stroke_style(col); c.line_width(22.0 * w * k);
-                c.begin_path(); c.move_to(a0.0, a0.1); c.line_to(b0.0, b0.1); c.stroke();
-                c.global_alpha(fade * w * 0.95); c.stroke_style("#ffffff"); c.line_width(7.0 * w * k);
-                c.begin_path(); c.move_to(a0.0, a0.1); c.line_to(b0.0, b0.1); c.stroke();
-            }
+            let head = s0[0] + (s0[1] - s0[0]) * ease_out(p * 1.6);
+            let tail = s0[0] + (s0[1] - s0[0]) * (p * 1.5 - 0.6).max(0.0);
+            let fade = 1.0 - (p - 0.5).max(0.0) / 0.5;
+            // three crescents, one inside the other: a wide soft one, the fighter's colour, a white-hot edge
+            for (al, th, dr, colr) in [(0.20, 74.0, 16.0, col), (0.55, 44.0, 7.0, col), (0.95, 15.0, 1.0, "#ffffff")] { c.global_alpha(fade * al); c.fill_style(colr); crescent(c, cx, cy, r + dr * k, tail, head, th * k * (0.55 + 0.45 * fade), f.facing); c.fill(); }
+            // streaks peeling off the edge
+            c.line_cap("round"); c.stroke_style("#ffffff");
+            for i in 0..4 { let u = head - (head - tail) * (0.12 + 0.2 * i as f32); let r1 = r + (18.0 + 13.0 * i as f32) * k; c.global_alpha(fade * (0.6 - 0.12 * i as f32)); c.line_width((3.2 - 0.6 * i as f32) * k); c.begin_path();
+                for j in 0..6 { let a = u - (head - tail) * 0.05 * j as f32; let (px, py) = (cx + f.facing * a.cos() * r1, cy + a.sin() * r1); if j == 0 { c.move_to(px, py); } else { c.line_to(px, py); } } c.stroke(); }
         } else if is_thrust(f.state) {
             let h = self.get_hit(fi);
             let bx = h.as_ref().map(|h| h.bx.x + if f.facing > 0.0 { h.bx.w } else { 0.0 }).unwrap_or(f.x + f.facing * 110.0 * k);
             let by = h.as_ref().map(|h| h.bx.y + h.bx.h / 2.0).unwrap_or(f.y - 170.0 * k);
-            let up = f.state == "heavy";
-            let fade = 1.0 - p;
-            c.line_cap("round");
-            for i in 0..4 {
-                let fl = f.state == "flurry";
-                let off = (if fl { (rnd() - 0.5) * 70.0 } else { (i as f32 - 1.5) * 13.0 }) * k;
-                let len = (60.0 + (i % 2) as f32 * 40.0) * k * if up { 0.9 } else { 1.0 };
-                c.global_alpha(fade * if i % 2 == 1 { 0.5 } else { 0.85 });
-                c.stroke_style(if i % 2 == 1 { col } else { "#ffffff" });
-                c.line_width((if i % 2 == 1 { 5.0 } else { 3.0 }) * k);
-                c.begin_path();
-                if up { c.move_to(bx - f.facing * 20.0 + off, by + 30.0); c.line_to(bx - f.facing * 20.0 + off, by + 30.0 + len); }
-                else { c.move_to(bx - f.facing * 18.0, by + off); c.line_to(bx - f.facing * (18.0 + len), by + off); }
-                c.stroke();
+            let up = f.state == "heavy"; let many = f.state == "flurry"; let big = matches!(f.state, "haymaker" | "shoulder" | "heavy" | "fpunch2");
+            let fade = 1.0 - p; let n = if many { 5 } else { 1 };
+            // a punch pushes a spear of air in front of the fist; a flurry throws a whole fan of them
+            for i in 0..n {
+                let off = if many { ((i as f32 * 2.4 + (t * 40.0).floor() * 1.7).sin()) * 58.0 * k } else { 0.0 };
+                let len = (if big { 190.0 } else if many { 130.0 } else { 140.0 }) * k * (0.6 + 0.4 * ease_out(p * 3.0)); let w = (if big { 34.0 } else { 20.0 }) * k * fade;
+                let (tx, ty, dx, dy) = if up { (bx - f.facing * 26.0 * k, by - 30.0 * k, 0.0, 1.0) } else { (bx + f.facing * 14.0 * k, by + off, -f.facing, 0.0) };
+                let (nx, ny) = (-dy, dx);
+                for (al, ws, ls, colr) in [(0.22, 1.9, 1.0, col), (0.6, 1.0, 0.86, col), (0.95, 0.36, 0.66, "#ffffff")] {
+                    c.global_alpha(fade * al * if many { 0.7 } else { 1.0 }); c.fill_style(colr); let (w, l) = (w * ws, len * ls);
+                    c.begin_path(); c.move_to(tx, ty); c.quad_to(tx + dx * l * 0.12 + nx * w, ty + dy * l * 0.12 + ny * w, tx + dx * l, ty + dy * l); c.quad_to(tx + dx * l * 0.12 - nx * w, ty + dy * l * 0.12 - ny * w, tx, ty); c.close_path(); c.fill();
+                }
             }
+            if big { let r = (18.0 + 70.0 * ease_out(p * 1.4)) * k; c.global_alpha(fade * 0.7); c.stroke_style("#ffffff"); c.line_width(5.0 * k * fade + 0.5); c.begin_path();
+                if up { c.ellipse(bx - f.facing * 26.0 * k, by, r, r * 0.3, 0.0, 0.0, TAU, false); } else { c.ellipse(bx - f.facing * 20.0 * k, by, r * 0.3, r, 0.0, 0.0, TAU, false); } c.stroke(); }
         }
         c.restore();
     }
@@ -621,7 +623,7 @@ impl Game {
         let f = &self.fs[fi];
         let (pn, pt) = f.pose(if self.fight_phase == "intro" { Some(self.phase_t) } else { None });
         let mut o = DrawOpts {
-            flash: clamp(f.flash_t / 0.14, 0.0, 1.0) * 0.72,
+            flash: clamp(f.flash_t / 0.14, 0.0, 1.0) * 0.55,
             alpha: clamp(f.alpha, 0.0, 1.0) * if has_buff(f, "shrooms") { 0.82 + 0.12 * (self.cb.time * 5.0).sin() } else { 1.0 },
             green: if f.state == "greenout" { 1.0 } else { clamp((f.high - 50.0) / 50.0, 0.0, 1.0) * 0.22 },
             item: f.stash_item,

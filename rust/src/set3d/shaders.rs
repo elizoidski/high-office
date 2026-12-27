@@ -152,7 +152,7 @@ uniform float uFlip; uniform vec2 uRoll;
 void main(){
   vec2 n = vUv * 2.0 - 1.0; n = vec2(uRoll.y * n.x - uRoll.x * 0.5625 * n.y, uRoll.x * 1.7778 * n.x + uRoll.y * n.y); vec3 d = normalize(vec3((n.x) / uRay.x, (n.y - uRay.w) / uRay.y, -1.0)); if (uFlip > 0.5) d.y = -d.y; d.x += uRay.z * 0.02; d = normalize(d); float y = d.y;
   vec3 c = mix(uLow, uMid, smoothstep(0.0, 0.16, y)); c = mix(c, uTop, smoothstep(0.1, 0.55, y));
-  float sd = dot(d, normalize(uSunD)); vec3 glow = uSunC * (pow(max(sd, 0.0), 14.0) * 0.13 + pow(max(sd, 0.0), 200.0) * 0.45);
+  float sd = dot(d, normalize(uSunD)); vec3 glow = uSunC * (pow(max(sd, 0.0), 18.0) * 0.08 + pow(max(sd, 0.0), 260.0) * 0.30);
   vec2 cp = d.xz / max(y + 0.10, 0.03); vec2 mv = vec2(uTime * 0.004, 0.0);
   float n1 = texture(uNoise, cp * vec2(0.05, 0.075) + mv).r, n2 = texture(uNoise, cp * vec2(0.16, 0.22) + mv * 2.0 + 0.4).r; float cl = smoothstep(0.52, 0.86, n1 * 0.68 + n2 * 0.36) * smoothstep(0.0, 0.1, y) * uSkyP.y;
   if (uSkyP.x > 0.0) { vec2 g = d.xy * 90.0; vec2 id = floor(g); float h = hash(id); vec2 f = fract(g) - 0.5 - (vec2(hash(id + 3.1), hash(id + 7.7)) - 0.5) * 0.7; float tw = 0.6 + 0.4 * sin(uTime * (1.0 + h * 3.0) + h * 60.0); c += vec3(0.9, 0.95, 1.0) * smoothstep(0.075 * h, 0.0, length(f)) * step(0.86, h) * tw * uSkyP.x * smoothstep(0.02, 0.3, y) * (1.0 - cl); }
@@ -246,6 +246,6 @@ void main(){
   float l = dot(c, vec3(0.3, 0.59, 0.11)); c = mix(vec3(l), c, uSat); c *= mix(uGradeA, uGradeB, smoothstep(0.05, 0.8, l)); c = mix(c, c * c * (3.0 - 2.0 * c), 0.35);
   if (uInv > 0.0) c = mix(c, vec3(step(l, 0.38)) * mix(vec3(1.0), uGradeB, 0.3), uInv);
   float v = dot(cd * vec2(1.1, 1.25), cd * vec2(1.1, 1.25)); c *= 1.0 - uVig * smoothstep(0.12, 0.62, v); c += (hash(gl_FragCoord.xy + fract(uTime) * 91.7) - 0.5) * uGrain;
-  if (uBars > 0.0) c *= step(uBars, uv.y) * step(uv.y, 1.0 - uBars); c *= 1.0 - uFade;
+  if (uBars > 0.0) c *= step(uBars, vUv.y) * step(vUv.y, 1.0 - uBars); c *= 1.0 - uFade;
   o = vec4(c, 1.0);
 }";

@@ -1236,6 +1236,10 @@ impl Game {
         self.stage.chosen
     }
 
+    /// the place the next ladder fight will be in, for the menus before it
+    pub fn stage_preview(&self) -> &'static str {
+        match self.settings.stage.as_str() { "random" => "cave", "ladder" => MAP_ORDER[self.ladder_index % MAP_ORDER.len()], w => MAP_ORDER.iter().copied().find(|m| *m == w).unwrap_or("cave") }
+    }
     pub fn stage_on_round(&mut self) {}
 
     pub fn stage_draw_back(&mut self, c: &mut Ctx) {
@@ -1271,6 +1275,7 @@ impl Game {
     }
     /// the drifting cave behind every menu screen
     pub fn stage_draw_menu_backdrop(&mut self, c: &mut Ctx) {
+        if self.draw_menu_set(c) { c.fill_style("rgba(6,7,11,0.30)"); c.fill_rect(0.0, 0.0, W, H); return; }
         self.stage_ensure(c);
         let st = std::mem::take(&mut self.stage);
         let cam_x = CAM_MAX / 2.0 + (self.t * 0.07).sin() * (CAM_MAX / 2.0);

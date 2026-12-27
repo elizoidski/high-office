@@ -708,7 +708,12 @@ fn fill(d: &mut [f32], ch: usize) {
 }
 fn with<F: FnOnce(&mut Engine)>(f: F) { if let Some(m) = ENGINE.get() { if let Ok(mut e) = m.lock() { f(&mut e); } } }
 
+static HUSH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// While on, nothing asked for makes a sound (the fights behind the title screen are silent).
+pub fn hush(on: bool) { HUSH.store(on, std::sync::atomic::Ordering::Relaxed); }
+fn hushed() -> bool { HUSH.load(std::sync::atomic::Ordering::Relaxed) }
 pub fn sfx(name: &str) {
+    if hushed() { return; }
     with(|e| {
         if e.muted { return; }
         let t = e.time;
@@ -721,6 +726,7 @@ pub fn sfx(name: &str) {
 const SFX_NAMES: [&str; 25] = ["hit", "heavy", "block", "whiff", "jump", "land", "ko", "round", "fight", "special", "super", "select", "confirm",
     "back", "bubble", "lighter", "inhale", "cough", "cheer", "greenout", "parry", "trip", "gulp", "drop", "select"];
 pub fn music(track: &str) {
+    if hushed() { return; }
     let tr: Option<&'static str> = ["menu", "fight", "boss", "victory"].into_iter().find(|t| *t == track);
     with(|e| e.want = tr);
 }

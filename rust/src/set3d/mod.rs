@@ -240,6 +240,10 @@ impl Set3D {
     }
 
     /// Slow machine? Step the picture down a level. Called once per drawn frame with the real frame time.
+    /// The player's graphics setting: 0 = adjust by itself, 1 = always the best, 2 = light.
+    pub fn quality(&mut self, g: u8) {
+        match g { 1 => { self.auto = false; self.tier = 3; } 2 => { self.auto = false; self.tier = 1; } _ => if !self.auto { self.auto = true; self.tier = 3; self.slow = 0.0; self.frames = 0; } }
+    }
     pub fn pace(&mut self, dt: f32) {
         if !self.auto || dt <= 0.0 { return; }
         self.frames += 1; if self.frames < 45 { return; } // the first frames build textures

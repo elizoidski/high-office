@@ -17,6 +17,7 @@ mod movelist;
 mod net;
 mod plat;
 mod roster;
+mod reel;
 mod set3d;
 mod stage;
 mod stash;
