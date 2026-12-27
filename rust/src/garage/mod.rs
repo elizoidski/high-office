@@ -37,7 +37,7 @@ fn pick_of<T: Copy>(l: &[T]) -> T { l[((rnd() * l.len() as f32) as usize).min(l.
 
 pub struct Settings { pub vis: f32, pub safe: bool, pub sens: f32 }
 struct Player { x: f32, z: f32, yaw: f32, pitch: f32, t_yaw: f32, t_pitch: f32, seat: Option<Seat>, eye: f32, bob: f32, vx: f32, vz: f32 }
-impl Default for Player { fn default() -> Self { Player { x: 0.0, z: 6.1, yaw: 0.0, pitch: -0.08, t_yaw: 0.0, t_pitch: -0.08, seat: None, eye: 1.65, bob: 0.0, vx: 0.0, vz: 0.0 } } }
+impl Default for Player { fn default() -> Self { Player { x: 5.0, z: 4.9, yaw: -0.82, pitch: -0.10, t_yaw: -0.82, t_pitch: -0.10, seat: None, eye: 1.65, bob: 0.0, vx: 0.0, vz: 0.0 } } }
 struct Toast { msg: String, col: String, t: f32, dur: f32 }
 struct Puff { x: f32, y: f32, vx: f32, vy: f32, r: f32, t: f32, life: f32 }
 struct Held { id: &'static str, t: f32, smoke: bool, puffed: bool }
