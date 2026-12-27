@@ -61,7 +61,7 @@ pub struct Input {
     // first-person extras (the garage): raw key presses, relative mouse motion, clicks and analog sticks
     raw_q: Vec<KeyCode>, pub keys: Vec<KeyCode>,
     mouse_acc: (f32, f32), pub mouse: (f32, f32),
-    click_q: bool, pub mouse_click: bool,
+    click_q: bool, pub mouse_click: bool, pub mouse_held: bool,
     pub pad_look: (f32, f32), pub pad_move: (f32, f32),
 }
 
@@ -84,8 +84,9 @@ impl Input {
         }
     }
     pub fn mouse_motion(&mut self, dx: f32, dy: f32) { self.mouse_acc.0 += dx; self.mouse_acc.1 += dy; }
-    pub fn click(&mut self) { self.click_q = true; }
-    pub fn blur(&mut self) { self.key = [false; NA]; self.virt = [false; NA]; }
+    pub fn click(&mut self) { self.click_q = true; self.mouse_held = true; }
+    pub fn release(&mut self) { self.mouse_held = false; }
+    pub fn blur(&mut self) { self.key = [false; NA]; self.virt = [false; NA]; self.mouse_held = false; }
     /// Forget key presses the game has not seen yet.
     pub fn drop_presses(&mut self) { self.queue.clear(); self.raw_q.clear(); self.click_q = false; }
     /// `pads_now`: actions held on any gamepad this frame.

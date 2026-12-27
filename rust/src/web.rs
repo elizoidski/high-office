@@ -93,6 +93,9 @@ pub fn pointer_down(x: f32, y: f32) {
 pub fn look(dx: f32, dy: f32) { with(|a| if a.game.wants_mouse_lock() { a.game.input.mouse_motion(dx, dy); }) }
 #[wasm_bindgen]
 pub fn use_click() { with(|a| if a.game.wants_mouse_lock() { a.game.input.click(); }) }
+/// ...and letting go again (hold to aim, let go to throw).
+#[wasm_bindgen]
+pub fn use_release() { with(|a| a.game.input.release()) }
 /// An on-screen button: `name` is an action name ("left", "punch", ...).
 #[wasm_bindgen]
 pub fn button(name: &str, on: bool) { with(|a| if let Some(x) = input::ALL.iter().find(|x| x.name() == name) { a.game.input.set_virtual(*x, on); }) }

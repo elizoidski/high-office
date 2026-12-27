@@ -87,7 +87,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType !== 'mouse') touchMode = true;
   if (e.button !== 0) return;
   if (mode !== 'garage') { game(() => hof.pointer_down(...at(e))); return; }
-  if (locked()) { game(() => hof.use_click()); return; }
+  if (locked()) { game(() => hof.use_click()); return; } // held until pointerup
   if (!drag) {
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, far: 0, use: e.pointerType !== 'mouse' || noLock };
     try { canvas.setPointerCapture(e.pointerId); } catch (x) { /* the drag still works inside the picture */ }
@@ -103,8 +103,9 @@ canvas.addEventListener('pointermove', (e) => {
   } else if (e.pointerType === 'mouse') game(() => hof.pointer_move(...at(e)));
 });
 function endDrag(e) {
+  if (e.button === 0) game(() => hof.use_release());
   if (!drag || drag.id !== e.pointerId) return;
-  if (e.type === 'pointerup' && drag.far < 8 && drag.use) game(() => hof.use_click());
+  if (e.type === 'pointerup' && drag.far < 8 && drag.use) game(() => { hof.use_click(); hof.use_release(); });
   drag = null;
 }
 canvas.addEventListener('pointerup', endDrag);

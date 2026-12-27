@@ -392,7 +392,8 @@ impl Game {
         c.reset_transform();
         c.clear_rect(0.0, 0.0, self.w, self.h);
         let muted = self.settings.muted;
-        let left = match self.garage.as_mut() { Some(g) => g.frame(c, dt, &self.input, muted), None => true };
+        if self.vis.set.is_none() { self.vis.set = crate::set3d::Set3D::new(c).ok().map(Box::new); }
+        let left = match (self.garage.as_mut(), self.vis.set.as_mut()) { (Some(g), Some(set)) => { set.quality(match self.settings.gfx { 3 => 2, q => q }); set.pace(dt); g.frame(c, dt, &self.input, muted, set) } _ => true };
         if left { self.to_title(); self.ui_draw_screen(c); }
     }
     /// The mouse belongs to the camera right now (hide and capture the pointer).

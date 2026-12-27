@@ -71,11 +71,16 @@ pub struct Sky { pub top: V3, pub mid: V3, pub low: V3, pub sun: V3, pub sun_c: 
 pub struct Mood {
     pub amb_s: V3, pub amb_g: V3, pub fog: V3, pub fog_d: f32, pub fog_low: f32, pub key: V3, pub key_c: V3, pub sky: Option<Sky>,
     pub wet: f32, pub refl: f32, pub expo: f32, pub shaft: f32, pub grade: [V3; 2], pub sat: f32, pub part: (f32, f32, f32, i32), pub led: [f32; 4], pub windows: f32, pub crowd_lit: f32,
+    /// what the shadow map covers: its middle, half its width and half its height
+    pub box_: (V3, f32, f32),
+    /// how far up the house lights are (lamps built with a strength over 100 follow it), and for a room with an open side:
+    /// the light outside with the z of the wall, and the opening in that wall (left, right, height, 1 = there is one)
+    pub house: f32, pub out: [f32; 4], pub door: [f32; 4],
 }
 impl Default for Mood {
     fn default() -> Self {
         Mood { amb_s: [0.1; 3], amb_g: [0.05; 3], fog: [0.02, 0.02, 0.03], fog_d: 0.01, fog_low: 0.0, key: [0.3, 0.8, 0.5], key_c: [0.0; 3], sky: None, wet: 0.0, refl: 0.6, expo: 1.0, shaft: 0.0,
-            grade: [[0.96, 0.98, 1.05], [1.04, 1.01, 0.97]], sat: 1.12, part: (0.0, 0.02, 0.012, 90), led: [10.0, 2.0, 0.0, 4.0], windows: 1.0, crowd_lit: 1.0 }
+            grade: [[0.96, 0.98, 1.05], [1.04, 1.01, 0.97]], sat: 1.12, part: (0.0, 0.02, 0.012, 90), led: [10.0, 2.0, 0.0, 4.0], windows: 1.0, crowd_lit: 1.0, box_: ([10.0, 1.5, -6.0], 22.0, 15.0), house: 1.0, out: [0.0, 0.0, 0.0, -999.0], door: [0.0; 4] }
     }
 }
 /// A canvas-drawn texture area: u0, v0, u1, v1 (v up).
@@ -87,13 +92,22 @@ pub struct Fan { pub p: V3, pub who: usize, pub s: f32, pub sit: bool, pub flip:
 
 /// The parts a set is made of while it is being built (sets.rs).
 #[derive(Default)]
-pub struct Build { pub o: MB, pub roof: MB, pub floor: MB, pub glass: MB, pub glow: MB, pub beam: MB, pub tex: Vec<TexSet>, pub lamps: Vec<Lamp>, pub mood: Mood, pub fans: Vec<Fan>, pub shelf: (f32, f32, f32), pub seed: u32 }
+pub struct Build { pub o: MB, pub roof: MB, pub floor: MB, pub glass: MB, pub glow: MB, pub beam: MB, pub tex: Vec<TexSet>, pub lamps: Vec<Lamp>, pub mood: Mood, pub fans: Vec<Fan>, pub shelf: (f32, f32, f32), pub seed: u32,
+    /// things that move as a whole, drawn with their own matrix (the garage car, its door, the dog's legs), and plain shapes that only cast shadows
+    pub parts: Vec<(&'static str, MB)>, pub shade: MB }
 /// Moving parts, rebuilt every frame.
 #[derive(Default)]
-pub struct Moving { pub o: MB, pub glow: MB, pub beam: MB, pub lamps: Vec<Lamp> }
+pub struct Moving { pub o: MB, pub glass: MB, pub glow: MB, pub beam: MB, pub lamps: Vec<Lamp> }
+/// Camera numbers shared by every pass over the scene. `basis` = the camera's right, up and back directions in the world.
+#[derive(Clone, Copy)]
+struct Lens { vp: M4, eye: V3, fx: f32, fy: f32, near: f32, focus: f32, sky: (f32, f32), roll: f32, basis: [V3; 3], dust: [f32; 4] }
+/// A run of triangles in the frame's picture mesh that uses one canvas picture (screens, labels, fish, people).
+pub struct Pic { pub tex: glow::Texture, pub emis: f32, pub cut: f32, pub alpha: f32, pub from: usize, pub to: usize }
+/// A free walk through a set (the garage): the caller owns the camera, the lamps and everything that moves.
+pub struct RoomShot<'a> { pub stage: &'static str, pub t: f32, pub vp: M4, pub eye: V3, pub basis: [V3; 3], pub focal: (f32, f32), pub near: f32, pub mood: Mood, pub lamps: &'a [Lamp], pub mv: &'a Moving, pub pic_mb: &'a MB, pub pics: &'a [Pic], pub parts: &'a [(&'static str, M4)], pub drift: f32, pub blur: f32, pub dust: [f32; 4] }
 
 struct DynMesh { vao: glow::VertexArray, vbo: glow::Buffer, count: i32, cap: usize }
-struct Built { id: &'static str, o: Option<Mesh>, roof: Option<Mesh>, floor: Option<Mesh>, glass: Option<Mesh>, glow: Option<Mesh>, beam: Option<Mesh>, tex: Vec<(Mesh, f32, f32, [f32; 4], f32, u8)>, atlas: Img, atlas_t: glow::Texture, lamps: Vec<Lamp>, mood: Mood, fans: Vec<Fan>, shadow: Option<(glow::Framebuffer, glow::Texture, M4)>, last: f32 }
+struct Built { id: &'static str, o: Option<Mesh>, roof: Option<Mesh>, floor: Option<Mesh>, glass: Option<Mesh>, glow: Option<Mesh>, beam: Option<Mesh>, tex: Vec<(Mesh, f32, f32, [f32; 4], f32, u8)>, atlas: Img, atlas_t: glow::Texture, lamps: Vec<Lamp>, mood: Mood, fans: Vec<Fan>, shadow: Option<(glow::Framebuffer, glow::Texture, M4)>, parts: Vec<(&'static str, Mesh)>, shade: Option<Mesh>, last: f32 }
 
 struct Progs { set: Prog, glow: Prog, sky: Prog, part: Prog, ao: Prog, tone: Prog, down: Prog, blur: Prog, up: Prog, actor: Prog, post: Prog, depth: Prog }
 /// Colour + depth, optionally multisampled with resolve textures.
@@ -113,7 +127,7 @@ impl Default for Finish { fn default() -> Self { Finish { t: 0.0, ab: 0.0, vig: 
 
 pub struct Set3D {
     gl: Gl, p: Progs, vao: glow::VertexArray, noise: glow::Texture, white: glow::Texture, no_shadow: glow::Texture, fans_t: glow::Texture, pub tv: Img, tv_t: glow::Texture, built: Vec<Built>, bufs: Option<Bufs>,
-    dyn_o: DynMesh, dyn_glow: DynMesh, dyn_beam: DynMesh, dyn_fans: DynMesh, dyn_act: DynMesh, last_mood: Mood,
+    dyn_o: DynMesh, dyn_glass: DynMesh, dyn_glow: DynMesh, dyn_beam: DynMesh, dyn_fans: DynMesh, dyn_act: DynMesh, dyn_pics: DynMesh, last_mood: Mood,
     /// 3 = everything, 2 = lighter, 1 = least; the frame timer lowers it on slow machines
     pub tier: u8, slow: f32, frames: u32, pub auto: bool,
 }
@@ -209,10 +223,10 @@ impl Set3D {
         const LIT: [&str; 12] = ["uLP", "uLC", "uLN", "uCam", "uAmbS", "uAmbG", "uSunD", "uSunC", "uTime", "uNoise", "uBeat", "uClip"];
         let with = |more: &[&'static str]| -> Vec<&'static str> { LIT.iter().copied().chain(more.iter().copied()).collect() };
         let p = Progs {
-            set: mk(sh::SET_VS, sh::SET_FS, &with(&["uVP", "uWave", "uTex", "uRefl", "uActors", "uShadow", "uTexOn", "uCut", "uAlpha", "uFloor", "uWet", "uReflK", "uEmisK", "uShadowK", "uFog", "uFogD", "uRes", "uShadowM", "uActX", "uActY", "uKeys"])).map_err(|e| format!("set: {e}"))?,
-            glow: mk(sh::SET_VS, sh::GLOW_FS, &with(&["uVP", "uWave", "uKind"])).map_err(|e| format!("glow: {e}"))?,
-            sky: mk(QUAD_VS, sh::SKY_FS, &["uNoise", "uRay", "uRoll", "uTime", "uTop", "uMid", "uLow", "uSunD", "uSunC", "uSkyP", "uFlip"]).map_err(|e| format!("sky: {e}"))?,
-            part: mk(sh::PART_VS, sh::PART_FS, &["uVP", "uTime", "uBox", "uPart"]).map_err(|e| format!("particles: {e}"))?,
+            set: mk(sh::SET_VS, sh::SET_FS, &with(&["uVP", "uWave", "uTex", "uRefl", "uActors", "uShadow", "uTexOn", "uCut", "uAlpha", "uFloor", "uWet", "uReflK", "uEmisK", "uShadowK", "uFog", "uFogD", "uRes", "uShadowM", "uActX", "uActY", "uKeys", "uDrift", "uR", "uU", "uModel", "uOut", "uDoor"])).map_err(|e| format!("set: {e}"))?,
+            glow: mk(sh::SET_VS, sh::GLOW_FS, &with(&["uVP", "uWave", "uKind", "uR", "uU", "uModel"])).map_err(|e| format!("glow: {e}"))?,
+            sky: mk(QUAD_VS, sh::SKY_FS, &["uNoise", "uRay", "uRoll", "uTime", "uTop", "uMid", "uLow", "uSunD", "uSunC", "uSkyP", "uFlip", "uLook"]).map_err(|e| format!("sky: {e}"))?,
+            part: mk(sh::PART_VS, sh::PART_FS, &["uVP", "uTime", "uBox", "uPart", "uR", "uU"]).map_err(|e| format!("particles: {e}"))?,
             ao: mk(QUAD_VS, sh::AO_FS, &["uDepth", "uProj", "uPx"]).map_err(|e| format!("ao: {e}"))?,
             tone: mk(QUAD_VS, sh::TONE_FS, &["uScene", "uDepth", "uAo", "uProj", "uPx", "uFx", "uShaft", "uShaftC", "uTint"]).map_err(|e| format!("tone: {e}"))?,
             down: mk(QUAD_VS, sh::DOWN_FS, &["uSrc", "uPx", "uKey"]).map_err(|e| format!("down: {e}"))?,
@@ -220,8 +234,9 @@ impl Set3D {
             up: mk(QUAD_VS, sh::UP_FS, &["uSrc", "uPx", "uKey"]).map_err(|e| format!("up: {e}"))?,
             actor: mk(QUAD_VS, sh::ACTOR_FS, &with(&["uSrc", "uB1", "uB2", "uPx", "uInvX", "uInvY", "uLit"])).map_err(|e| format!("actor: {e}"))?,
             post: mk(QUAD_VS, sh::POST_FS, &["uSrc", "uBloom", "uRes", "uTime", "uBloomK", "uAb", "uVig", "uSat", "uInv", "uGrain", "uRad", "uBars", "uCtr", "uWave", "uGradeA", "uGradeB", "uFade"]).map_err(|e| format!("finish: {e}"))?,
-            depth: mk(sh::SET_VS, "void main(){}", &["uVP", "uWave", "uTime"]).map_err(|e| format!("depth: {e}"))?,
+            depth: mk(sh::SET_VS, "void main(){}", &["uVP", "uWave", "uTime", "uModel"]).map_err(|e| format!("depth: {e}"))?,
         };
+        for q in [&p.set, &p.glow, &p.depth] { unsafe { gl.use_program(Some(q.p)); gl.uniform_matrix_4_f32_slice(q.u("uModel"), false, &crate::garage::engine::ident()); gl.use_program(None); } }
         let vao = unsafe { gl.create_vertex_array()? };
         let white = unsafe { let t = tex2d(&gl, 1, 1, glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE, glow::LINEAR)?; gl.bind_texture(glow::TEXTURE_2D, Some(t)); gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 1, 1, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&[255, 255, 255, 0]))); t };
         let no_shadow = Self::shadow_tex(&gl, 4)?;
@@ -229,9 +244,9 @@ impl Set3D {
         let (_, fans_t) = sets::fan_atlas(c).ok_or("fans")?;
         let tv = c.create_image(512, 192); let tv_t = c.native_tex(tv).ok_or("screens")?;
         let d = || dyn_mesh(&gl);
-        let (dyn_o, dyn_glow, dyn_beam, dyn_fans, dyn_act) = (d()?, d()?, d()?, d()?, d()?);
+        let (dyn_o, dyn_glass, dyn_glow, dyn_beam, dyn_fans, dyn_act, dyn_pics) = (d()?, d()?, d()?, d()?, d()?, d()?, d()?);
         c.rebind_target();
-        Ok(Set3D { p, vao, noise, white, no_shadow, fans_t, tv, tv_t, built: vec![], bufs: None, dyn_o, dyn_glow, dyn_beam, dyn_fans, dyn_act, last_mood: Mood::default(), tier: 3, slow: 0.0, frames: 0, auto: true, gl })
+        Ok(Set3D { p, vao, noise, white, no_shadow, fans_t, tv, tv_t, built: vec![], bufs: None, dyn_o, dyn_glass, dyn_glow, dyn_beam, dyn_fans, dyn_act, dyn_pics, last_mood: Mood::default(), tier: 3, slow: 0.0, frames: 0, auto: true, gl })
     }
     fn shadow_tex(gl: &glow::Context, n: i32) -> Result<glow::Texture, String> {
         let t = tex2d(gl, n, n, glow::DEPTH_COMPONENT24, glow::DEPTH_COMPONENT, glow::UNSIGNED_INT, glow::LINEAR)?;
@@ -295,7 +310,7 @@ impl Set3D {
         c.begin_offscreen(atlas, true); sets::build(c, id, &mut b); c.end_offscreen(); c.flush();
         let atlas_t = c.native_tex(atlas)?; tex_params(&gl, atlas_t, false, true);
         let up = |m: &MB| upload(&gl, m);
-        let mut n = Built { id, o: up(&b.o), roof: up(&b.roof), floor: up(&b.floor), glass: up(&b.glass), glow: up(&b.glow), beam: up(&b.beam), tex: vec![], atlas, atlas_t, lamps: b.lamps, mood: b.mood, fans: b.fans, shadow: None, last: now };
+        let mut n = Built { id, o: up(&b.o), roof: up(&b.roof), floor: up(&b.floor), glass: up(&b.glass), glow: up(&b.glow), beam: up(&b.beam), tex: vec![], atlas, atlas_t, lamps: b.lamps, mood: b.mood, fans: b.fans, shadow: None, parts: b.parts.iter().filter_map(|(n, m)| Some((*n, up(m)?))).collect(), shade: up(&b.shade), last: now };
         for t in &b.tex { if let Some(m) = up(&t.mb) { n.tex.push((m, t.emis, t.cut, t.wave, t.alpha, t.src)); } }
         n.shadow = self.bake_shadow(&n).ok();
         self.built.push(n); c.rebind_target();
@@ -303,16 +318,16 @@ impl Set3D {
     }
     fn free_built(&self, c: &mut Ctx, b: Built) {
         for m in [&b.o, &b.roof, &b.floor, &b.glass, &b.glow, &b.beam].into_iter().flatten() { free_mesh(&self.gl, m); }
-        for t in &b.tex { free_mesh(&self.gl, &t.0); }
+        for t in &b.tex { free_mesh(&self.gl, &t.0); } for p in &b.parts { free_mesh(&self.gl, &p.1); } if let Some(m) = &b.shade { free_mesh(&self.gl, m); }
         c.delete_image(b.atlas); if let Some((f, t, _)) = b.shadow { unsafe { self.gl.delete_framebuffer(f); self.gl.delete_texture(t); } }
     }
     /// The set does not move, so its shadows from the sun, moon or key lamp are drawn once.
     fn bake_shadow(&self, b: &Built) -> Result<(glow::Framebuffer, glow::Texture, M4), String> {
         let gl = &self.gl; const N: i32 = 2048;
         let l = b.mood.key; let k = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt().max(1e-4); let l = [l[0] / k, l[1] / k, l[2] / k];
-        let c = [10.0, 1.5, -6.0]; let e = [c[0] + l[0] * 45.0, c[1] + l[1] * 45.0, c[2] + l[2] * 45.0];
+        let (c, w, h) = b.mood.box_; let e = [c[0] + l[0] * 45.0, c[1] + l[1] * 45.0, c[2] + l[2] * 45.0];
         let view = crate::garage::engine::look(e, c, [0.0, 1.0, 0.02]);
-        let (w, h, n, f) = (22.0, 15.0, 1.0, 100.0);
+        let (n, f) = (1.0, 100.0);
         let mut o = [0.0; 16]; o[0] = 1.0 / w; o[5] = 1.0 / h; o[10] = -2.0 / (f - n); o[14] = -(f + n) / (f - n); o[15] = 1.0;
         let m = mul(&o, &view);
         unsafe {
@@ -323,7 +338,7 @@ impl Set3D {
             self.plain_state(); gl.viewport(0, 0, N, N); gl.depth_mask(true); gl.enable(glow::DEPTH_TEST); gl.depth_func(glow::LESS); gl.clear_depth_f32(1.0); gl.clear(glow::DEPTH_BUFFER_BIT);
             let p = &self.p.depth; gl.use_program(Some(p.p)); gl.uniform_matrix_4_f32_slice(p.u("uVP"), false, &m); gl.uniform_4_f32(p.u("uWave"), 0.0, 0.0, 0.0, 0.0);
             gl.enable(glow::POLYGON_OFFSET_FILL); gl.polygon_offset(1.5, 3.0);
-            if let Some(m) = &b.o { gl.bind_vertex_array(Some(m.vao)); gl.draw_arrays(glow::TRIANGLES, 0, m.count); }
+            for m in [&b.o, &b.shade].into_iter().flatten() { gl.bind_vertex_array(Some(m.vao)); gl.draw_arrays(glow::TRIANGLES, 0, m.count); }
             gl.disable(glow::POLYGON_OFFSET_FILL); self.done();
             Ok((fb, t, m))
         }
@@ -368,12 +383,11 @@ impl Set3D {
         let mut fans = MB::default(); if s.fans { for f in &self.built[si].fans { sets::fan_quad(&mut fans, f, s.t, s.hype, beat, mood.crowd_lit); } }
         let inv = s.view.inv_rows(); let pt = |u: f32, v: f32| [inv[0][0] * u + inv[0][1] * v + inv[0][2], inv[1][0] * u + inv[1][1] * v + inv[1][2], 0.0];
         let mut act = MB::default(); if s.actors { act.quad(pt(0.0, 0.0), pt(1.0, 0.0), pt(1.0, 1.0), pt(0.0, 1.0), [1.0; 4]); }
-        fill_dyn(&gl, &mut self.dyn_o, &mv.o); fill_dyn(&gl, &mut self.dyn_glow, &mv.glow); fill_dyn(&gl, &mut self.dyn_beam, &mv.beam); fill_dyn(&gl, &mut self.dyn_fans, &fans); fill_dyn(&gl, &mut self.dyn_act, &act);
+        fill_dyn(&gl, &mut self.dyn_o, &mv.o); fill_dyn(&gl, &mut self.dyn_glass, &mv.glass); fill_dyn(&gl, &mut self.dyn_glow, &mv.glow); fill_dyn(&gl, &mut self.dyn_beam, &mv.beam); fill_dyn(&gl, &mut self.dyn_fans, &fans); fill_dyn(&gl, &mut self.dyn_act, &act);
         // the lamps, strongest first where there are too many
         let mut lamps: Vec<Lamp> = s.flashes.iter().copied().chain(mv.lamps).chain(self.built[si].lamps.iter().map(|l| live(l, s.t, beat))).filter(|l| l.k > 0.004).collect();
         if lamps.len() > LMAX { let ex = s.view.cx / 100.0; let score = |l: &Lamp| l.k * l.r / (4.0 + (l.p[0] - ex).abs()); lamps.sort_by(|a, b| score(b).total_cmp(&score(a))); lamps.truncate(LMAX); }
-        let (mut lp, mut lc) = ([0.0f32; LMAX * 4], [0.0f32; LMAX * 4]);
-        for (i, l) in lamps.iter().enumerate() { lp[i * 4..i * 4 + 4].copy_from_slice(&[l.p[0], l.p[1], l.p[2], l.r]); lc[i * 4..i * 4 + 4].copy_from_slice(&[l.c[0], l.c[1], l.c[2], l.k]); }
+        let (lp, lc) = pack_lamps(&lamps);
         let b = self.bufs.as_ref()?; let st = &self.built[si];
         self.plain_state();
         // 1. the fighters packed for shadows and lighting
@@ -390,29 +404,10 @@ impl Set3D {
             }
         }
         // 2. the set, first upside down for the floor, then for real
-        let cx = Cx { s, st, mood: &mood, lp: &lp, lc: &lc, ln: lamps.len() as i32, beat };
-        if let Some(r) = &b.refl { if mood.refl > 0.0 { self.draw_scene(&cx, b, r, true); unsafe { self.bind(0, r.tex); gl.generate_mipmap(glow::TEXTURE_2D); } } }
-        self.draw_scene(&cx, b, &b.scene, false);
-        let sc = &b.scene;
-        if let Some((mfb, _, _)) = sc.ms {
-            unsafe {
-                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(mfb)); gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(sc.fb));
-                gl.blit_framebuffer(0, 0, sc.w, sc.h, 0, 0, sc.w, sc.h, glow::COLOR_BUFFER_BIT, glow::NEAREST);
-                gl.blit_framebuffer(0, 0, sc.w, sc.h, 0, 0, sc.w, sc.h, glow::DEPTH_BUFFER_BIT, glow::NEAREST);
-                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None); gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
-            }
-        }
-        self.plain_state(); unsafe { self.bind(0, sc.tex); gl.generate_mipmap(glow::TEXTURE_2D); }
-        // 3. occlusion, focus, light shafts, tone
-        let (fx, fy) = s.view.focal(); let px = (1.0 / sc.w as f32, 1.0 / sc.h as f32);
-        if let Some(a) = &b.ao { let t = &a[0]; self.pass(&self.p.ao, t.fb, t.w as i32, t.h as i32, &[("uDepth", sc.depth)], |gl, p| unsafe { gl.uniform_4_f32(p.u("uProj"), NEAR, FAR, fx, fy); gl.uniform_2_f32(p.u("uPx"), px.0 * 2.0, px.1 * 2.0); }); }
-        let shaft = mood.sky.filter(|_| mood.shaft > 0.0).map(|k| { let d = k.sun; if d[2] < 0.0 { [(fx * d[0] / -d[2]) * 0.5 + 0.5, (fy * d[1] / -d[2] + s.view.shift()) * 0.5 + 0.5, mood.shaft] } else { [0.0; 3] } }).unwrap_or([0.0; 3]);
-        let sun_c = mood.sky.map(|k| k.sun_c).unwrap_or([1.0; 3]);
-        let ao_t = b.ao.as_ref().map(|a| a[0].tex).unwrap_or(self.white);
-        self.pass(&self.p.tone, b.tone.t.fb, b.tone.t.w as i32, b.tone.t.h as i32, &[("uScene", sc.tex), ("uDepth", sc.depth), ("uAo", ao_t)], |gl, p| unsafe {
-            gl.uniform_4_f32(p.u("uProj"), NEAR, FAR, s.view.d, fy); gl.uniform_2_f32(p.u("uPx"), px.0, px.1); gl.uniform_4_f32(p.u("uFx"), if b.ao.is_some() { 1.0 } else { 0.0 }, s.blur, mood.expo, s.dim);
-            gl.uniform_3_f32(p.u("uShaft"), shaft[0], shaft[1], shaft[2]); gl.uniform_3_f32(p.u("uShaftC"), sun_c[0], sun_c[1], sun_c[2]); gl.uniform_3_f32(p.u("uTint"), 1.0, 1.0, 1.0);
-        });
+        let v = &s.view; let (fx, fy) = v.focal(); let e = v.eye();
+        let lens = Lens { vp: v.matrix(), eye: e, fx, fy, near: NEAR, focus: v.d, sky: (e[0] - 10.0 + v.yaw * 50.0, v.shift()), roll: v.roll, basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], dust: [e[0] - 14.0, e[0] + 14.0, -14.0, 3.5] };
+        let cx = Cx { s, st, mood: &mood, lens, lp: &lp, lc: &lc, ln: lamps.len() as i32, beat, pics: &[], parts: &[], drift: 0.0 };
+        self.picture(&cx, b);
         // 4. light the fighters
         if s.actors {
             let e = s.view.eye(); let (kd, kc) = key(&mood);
@@ -426,16 +421,59 @@ impl Set3D {
         Some((b.tone.img, b.lit.img))
     }
 
+    /// The set drawn into the scene buffer, then toned into the picture buffer.
+    fn picture(&self, cx: &Cx, b: &Bufs) {
+        let gl = &self.gl; let (s, mood, l) = (cx.s, cx.mood, &cx.lens);
+        if let Some(r) = &b.refl { if mood.refl > 0.0 { self.draw_scene(cx, b, r, true); unsafe { self.bind(0, r.tex); gl.generate_mipmap(glow::TEXTURE_2D); } } }
+        self.draw_scene(cx, b, &b.scene, false);
+        let sc = &b.scene;
+        if let Some((mfb, _, _)) = sc.ms {
+            unsafe {
+                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(mfb)); gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(sc.fb));
+                gl.blit_framebuffer(0, 0, sc.w, sc.h, 0, 0, sc.w, sc.h, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+                gl.blit_framebuffer(0, 0, sc.w, sc.h, 0, 0, sc.w, sc.h, glow::DEPTH_BUFFER_BIT, glow::NEAREST);
+                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None); gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
+            }
+        }
+        self.plain_state(); unsafe { self.bind(0, sc.tex); gl.generate_mipmap(glow::TEXTURE_2D); }
+        // 3. occlusion, focus, light shafts, tone
+        let (fx, fy, near) = (l.fx, l.fy, l.near); let px = (1.0 / sc.w as f32, 1.0 / sc.h as f32);
+        if let Some(a) = &b.ao { let t = &a[0]; self.pass(&self.p.ao, t.fb, t.w as i32, t.h as i32, &[("uDepth", sc.depth)], |gl, p| unsafe { gl.uniform_4_f32(p.u("uProj"), near, FAR, fx, fy); gl.uniform_2_f32(p.u("uPx"), px.0 * 2.0, px.1 * 2.0); }); }
+        let shaft = mood.sky.filter(|_| mood.shaft > 0.0 && l.basis[2][2] > 0.99).map(|k| { let d = k.sun; if d[2] < 0.0 { [(fx * d[0] / -d[2]) * 0.5 + 0.5, (fy * d[1] / -d[2] + l.sky.1) * 0.5 + 0.5, mood.shaft] } else { [0.0; 3] } }).unwrap_or([0.0; 3]);
+        let sun_c = mood.sky.map(|k| k.sun_c).unwrap_or([1.0; 3]);
+        let ao_t = b.ao.as_ref().map(|a| a[0].tex).unwrap_or(self.white);
+        self.pass(&self.p.tone, b.tone.t.fb, b.tone.t.w as i32, b.tone.t.h as i32, &[("uScene", sc.tex), ("uDepth", sc.depth), ("uAo", ao_t)], |gl, p| unsafe {
+            gl.uniform_4_f32(p.u("uProj"), near, FAR, l.focus, fy); gl.uniform_2_f32(p.u("uPx"), px.0, px.1); gl.uniform_4_f32(p.u("uFx"), if b.ao.is_some() { 1.0 } else { 0.0 }, s.blur, mood.expo, s.dim);
+            gl.uniform_3_f32(p.u("uShaft"), shaft[0], shaft[1], shaft[2]); gl.uniform_3_f32(p.u("uShaftC"), sun_c[0], sun_c[1], sun_c[2]); gl.uniform_3_f32(p.u("uTint"), 1.0, 1.0, 1.0);
+        });
+    }
+    /// Walk about inside a set. The finished colours are left in a texture for the caller's own effects.
+    pub fn room(&mut self, c: &mut Ctx, r: &RoomShot) -> Option<(glow::Texture, i32, i32)> {
+        self.ensure_bufs(c)?; let si = self.ensure_stage(c, r.stage, r.t)?; c.flush(); let gl = self.gl.clone(); let beat = beat(r.t);
+        let none = MB::default(); self.last_mood = r.mood;
+        for (d, m) in [(&mut self.dyn_o, &r.mv.o), (&mut self.dyn_glass, &r.mv.glass), (&mut self.dyn_glow, &r.mv.glow), (&mut self.dyn_beam, &r.mv.beam), (&mut self.dyn_pics, r.pic_mb), (&mut self.dyn_fans, &none), (&mut self.dyn_act, &none)] { fill_dyn(&gl, d, m); }
+        let mut lamps: Vec<Lamp> = r.lamps.iter().chain(&r.mv.lamps).map(|l| live(l, r.t, beat)).filter(|l| l.k > 0.004).collect();
+        if lamps.len() > LMAX { // keep the ones that matter most from here
+            let e = r.eye; let score = |l: &Lamp| { let d = ((l.p[0] - e[0]).powi(2) + (l.p[1] - e[1]).powi(2) + (l.p[2] - e[2]).powi(2)).sqrt(); l.k * l.r / (2.0 + (d - l.r * 0.5).max(0.0)) };
+            lamps.sort_by(|a, b| score(b).total_cmp(&score(a))); lamps.truncate(LMAX);
+        }
+        let (lp, lc) = pack_lamps(&lamps); let b = self.bufs.as_ref()?; let st = &self.built[si]; self.plain_state();
+        let shot = Shot { stage: r.stage, view: View::default(), t: r.t, dt: 0.0, hype: 0.0, dim: 0.0, blur: r.blur, flashes: &[], actors: false, fans: false };
+        let lens = Lens { vp: r.vp, eye: r.eye, fx: r.focal.0, fy: r.focal.1, near: r.near, focus: 1.0, sky: (0.0, 0.0), roll: 0.0, basis: r.basis, dust: r.dust };
+        self.picture(&Cx { s: &shot, st, mood: &r.mood, lens, lp: &lp, lc: &lc, ln: lamps.len() as i32, beat, pics: r.pics, parts: r.parts, drift: r.drift }, b);
+        self.done(); c.rebind_target(); let t = &b.tone.t; Some((t.tex, t.w as i32, t.h as i32))
+    }
+
     fn draw_scene(&self, x: &Cx, b: &Bufs, to: &Scene, mirror: bool) {
-        let gl = &self.gl; let (s, m) = (x.s, x.mood); let mut vp = s.view.matrix(); let mut e = s.view.eye();
+        let gl = &self.gl; let (s, m, l) = (x.s, x.mood, &x.lens); let mut vp = l.vp; let mut e = l.eye;
         if mirror { let f: M4 = [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]; vp = mul(&vp, &f); e[1] = -e[1]; }
-        let (fx, fy) = s.view.focal(); let (kd, kc) = key(m); let act = s.view.uv_rows();
+        let (fx, fy) = (l.fx, l.fy); let (kd, kc) = key(m); let act = s.view.uv_rows();
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(to.ms.map(|m| m.0).unwrap_or(to.fb))); gl.viewport(0, 0, to.w, to.h);
             gl.disable(glow::BLEND); gl.depth_mask(true); gl.clear_color(0.0, 0.0, 0.0, 1.0); gl.clear_depth_f32(1.0); gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
             if let Some(k) = &m.sky {
                 gl.disable(glow::DEPTH_TEST); let p = &self.p.sky; gl.use_program(Some(p.p)); self.bind(0, self.noise); gl.uniform_1_i32(p.u("uNoise"), 0);
-                gl.uniform_4_f32(p.u("uRay"), fx, fy, e[0] - 10.0 + s.view.yaw * 50.0, s.view.shift()); let (rs, rc) = s.view.roll.sin_cos(); gl.uniform_2_f32(p.u("uRoll"), rs, rc); gl.uniform_1_f32(p.u("uTime"), s.t); gl.uniform_1_f32(p.u("uFlip"), if mirror { 1.0 } else { 0.0 });
+                gl.uniform_4_f32(p.u("uRay"), fx, fy, l.sky.0, l.sky.1); let (rs, rc) = l.roll.sin_cos(); gl.uniform_matrix_3_f32_slice(p.u("uLook"), false, l.basis.as_flattened()); gl.uniform_2_f32(p.u("uRoll"), rs, rc); gl.uniform_1_f32(p.u("uTime"), s.t); gl.uniform_1_f32(p.u("uFlip"), if mirror { 1.0 } else { 0.0 });
                 for (n, v) in [("uTop", k.top), ("uMid", k.mid), ("uLow", k.low), ("uSunD", k.sun), ("uSunC", k.sun_c)] { gl.uniform_3_f32_slice(p.u(n), &v); }
                 gl.uniform_4_f32(p.u("uSkyP"), k.stars, k.clouds, k.size, if k.moon { 1.0 } else { 0.0 });
                 gl.bind_vertex_array(Some(self.vao)); gl.draw_arrays(glow::TRIANGLES, 0, 3);
@@ -444,8 +482,8 @@ impl Set3D {
             let p = &self.p.set; gl.use_program(Some(p.p));
             for (i, (n, t)) in [("uTex", self.white), ("uNoise", self.noise), ("uRefl", if mirror { self.white } else { b.refl.as_ref().map(|r| r.tex).unwrap_or(self.white) }), ("uActors", b.pack.tex), ("uShadow", x.st.shadow.map(|s| s.1).unwrap_or(self.no_shadow))].into_iter().enumerate() { self.bind(i as u32, t); gl.uniform_1_i32(p.u(n), i as i32); }
             gl.uniform_matrix_4_f32_slice(p.u("uVP"), false, &vp); gl.uniform_4_f32(p.u("uWave"), 0.0, 0.0, 0.0, 0.0);
-            let k = m.sky.map(|k| (k.low, k.mid)).unwrap_or((m.fog, m.amb_s)); let keys = [k.0[0], k.0[1], k.0[2], 0.0, m.led[0], m.led[1], m.led[2], m.led[3], m.windows, k.1[0], k.1[1], k.1[2]];
-            gl.uniform_4_f32_slice(p.u("uKeys"), &keys);
+            let k = m.sky.map(|k| (k.low, k.mid)).unwrap_or((m.fog, m.amb_s)); let keys = [k.0[0], k.0[1], k.0[2], m.house, m.led[0], m.led[1], m.led[2], m.led[3], m.windows, k.1[0], k.1[1], k.1[2]];
+            gl.uniform_4_f32_slice(p.u("uKeys"), &keys); gl.uniform_1_f32(p.u("uDrift"), x.drift); gl.uniform_4_f32_slice(p.u("uOut"), &m.out); gl.uniform_4_f32_slice(p.u("uDoor"), &m.door); gl.uniform_3_f32_slice(p.u("uR"), &l.basis[0]); gl.uniform_3_f32_slice(p.u("uU"), &l.basis[1]);
             for (n, v) in [("uCam", e), ("uAmbS", m.amb_s), ("uAmbG", m.amb_g), ("uFog", m.fog), ("uSunD", kd), ("uSunC", kc)] { gl.uniform_3_f32_slice(p.u(n), &v); }
             gl.uniform_3_f32_slice(p.u("uActX"), &act[0]); gl.uniform_3_f32_slice(p.u("uActY"), &if s.actors { act[1] } else { [0.0, 0.0, -9.0] });
             gl.uniform_2_f32(p.u("uFogD"), m.fog_d, m.fog_low); gl.uniform_2_f32(p.u("uRes"), to.w as f32, to.h as f32);
@@ -455,6 +493,8 @@ impl Set3D {
             let draw = |m: &Mesh| { gl.bind_vertex_array(Some(m.vao)); gl.draw_arrays(glow::TRIANGLES, 0, m.count); };
             let dynd = |m: &DynMesh| if m.count > 0 { gl.bind_vertex_array(Some(m.vao)); gl.draw_arrays(glow::TRIANGLES, 0, m.count); };
             if let Some(m) = &x.st.o { draw(m); } if let Some(m) = &x.st.roof { draw(m); } dynd(&self.dyn_o);
+            for (n, mm) in x.parts { if let Some((_, mesh)) = x.st.parts.iter().find(|q| q.0 == *n) { gl.uniform_matrix_4_f32_slice(p.u("uModel"), false, mm); draw(mesh); } }
+            if !x.parts.is_empty() { gl.uniform_matrix_4_f32_slice(p.u("uModel"), false, &crate::garage::engine::ident()); }
             if let (Some(f), false) = (&x.st.floor, mirror) { // only the floor itself mirrors
                 gl.uniform_1_f32(p.u("uFloor"), 1.0); gl.uniform_1_f32(p.u("uReflK"), if b.refl.is_some() { m.refl } else { 0.0 }); draw(f); gl.uniform_1_f32(p.u("uFloor"), 0.0); gl.uniform_1_f32(p.u("uReflK"), 0.0);
             }
@@ -463,21 +503,24 @@ impl Set3D {
             gl.uniform_4_f32(p.u("uWave"), 0.0, 0.0, 0.0, 0.0); gl.uniform_1_f32(p.u("uAlpha"), 1.0);
             gl.uniform_1_f32(p.u("uCut"), 0.4); gl.uniform_1_f32(p.u("uEmisK"), 0.0);
             self.bind(0, self.fans_t); dynd(&self.dyn_fans);
-            if mirror { gl.uniform_1_f32(p.u("uEmisK"), 0.6); self.bind(0, b.actors_t); dynd(&self.dyn_act); }
+            if mirror && s.actors { gl.uniform_1_f32(p.u("uEmisK"), 0.6); self.bind(0, b.actors_t); dynd(&self.dyn_act); }
+            let pic = |q: &Pic| { self.bind(0, q.tex); gl.uniform_1_f32(p.u("uEmisK"), q.emis); gl.uniform_1_f32(p.u("uCut"), q.cut); gl.uniform_1_f32(p.u("uAlpha"), q.alpha); gl.draw_arrays(glow::TRIANGLES, (q.from / 12) as i32, ((q.to - q.from) / 12) as i32); };
+            if !x.pics.is_empty() { gl.bind_vertex_array(Some(self.dyn_pics.vao)); for q in x.pics.iter().filter(|q| q.alpha >= 1.0) { pic(q); } gl.uniform_1_f32(p.u("uAlpha"), 1.0); }
             gl.uniform_1_f32(p.u("uTexOn"), 0.0); gl.uniform_1_f32(p.u("uCut"), 0.0); gl.uniform_1_f32(p.u("uEmisK"), 0.0);
             // see-through things, then light itself
             gl.enable(glow::BLEND); gl.depth_mask(false); gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-            if let Some(m) = &x.st.glass { draw(m); }
+            if let Some(m) = &x.st.glass { draw(m); } dynd(&self.dyn_glass);
             gl.uniform_1_f32(p.u("uTexOn"), 1.0); self.bind(0, x.st.atlas_t);
             for (mesh, em, _, wave, al, _) in x.st.tex.iter().filter(|t| t.4 < 1.0) { gl.uniform_1_f32(p.u("uEmisK"), *em); gl.uniform_1_f32(p.u("uAlpha"), *al); gl.uniform_4_f32_slice(p.u("uWave"), wave); draw(mesh); }
+            gl.uniform_4_f32(p.u("uWave"), 0.0, 0.0, 0.0, 0.0); if x.pics.iter().any(|q| q.alpha < 1.0) { gl.bind_vertex_array(Some(self.dyn_pics.vao)); for q in x.pics.iter().filter(|q| q.alpha < 1.0) { pic(q); } }
             gl.blend_func(glow::ONE, glow::ONE);
             let p = &self.p.glow; gl.use_program(Some(p.p)); self.bind(1, self.noise); gl.uniform_1_i32(p.u("uNoise"), 1); gl.uniform_matrix_4_f32_slice(p.u("uVP"), false, &vp); gl.uniform_4_f32(p.u("uWave"), 0.0, 0.0, 0.0, 0.0);
-            gl.uniform_1_f32(p.u("uTime"), s.t); gl.uniform_1_f32(p.u("uBeat"), x.beat); gl.uniform_1_f32(p.u("uClip"), if mirror { 1.0 } else { 0.0 }); gl.uniform_3_f32_slice(p.u("uCam"), &e);
+            gl.uniform_1_f32(p.u("uTime"), s.t); gl.uniform_1_f32(p.u("uBeat"), x.beat); gl.uniform_1_f32(p.u("uClip"), if mirror { 1.0 } else { 0.0 }); gl.uniform_3_f32_slice(p.u("uCam"), &e); gl.uniform_3_f32_slice(p.u("uR"), &l.basis[0]); gl.uniform_3_f32_slice(p.u("uU"), &l.basis[1]);
             gl.uniform_1_f32(p.u("uKind"), 1.0); if let Some(m) = &x.st.beam { draw(m); } dynd(&self.dyn_beam);
             gl.uniform_1_f32(p.u("uKind"), 0.0); if let Some(m) = &x.st.glow { draw(m); } dynd(&self.dyn_glow);
             if !mirror && m.part.3 > 0 {
                 let p = &self.p.part; gl.use_program(Some(p.p)); gl.uniform_matrix_4_f32_slice(p.u("uVP"), false, &vp); gl.uniform_1_f32(p.u("uTime"), s.t);
-                gl.uniform_4_f32(p.u("uBox"), e[0] - 14.0, e[0] + 14.0, -14.0, 3.5); gl.uniform_4_f32(p.u("uPart"), m.part.0, m.part.1, m.part.2, x.beat);
+                gl.uniform_4_f32_slice(p.u("uBox"), &l.dust); gl.uniform_3_f32_slice(p.u("uR"), &l.basis[0]); gl.uniform_3_f32_slice(p.u("uU"), &l.basis[1]); gl.uniform_4_f32(p.u("uPart"), m.part.0, m.part.1, m.part.2, x.beat);
                 gl.bind_vertex_array(Some(self.vao)); gl.draw_arrays(glow::TRIANGLES, 0, m.part.3 * 6);
             }
             gl.disable(glow::BLEND); gl.depth_mask(true); gl.disable(glow::DEPTH_TEST);
@@ -507,7 +550,13 @@ impl Set3D {
         Some(b.post.img)
     }
 }
-struct Cx<'a> { s: &'a Shot<'a>, st: &'a Built, mood: &'a Mood, lp: &'a [f32], lc: &'a [f32], ln: i32, beat: f32 }
+struct Cx<'a> { s: &'a Shot<'a>, st: &'a Built, mood: &'a Mood, lens: Lens, lp: &'a [f32], lc: &'a [f32], ln: i32, beat: f32, pics: &'a [Pic], parts: &'a [(&'static str, M4)], drift: f32 }
+type Packed = [f32; LMAX * 4];
+fn pack_lamps(lamps: &[Lamp]) -> (Packed, Packed) {
+    let (mut lp, mut lc) = ([0.0f32; LMAX * 4], [0.0f32; LMAX * 4]);
+    for (i, l) in lamps.iter().enumerate() { lp[i * 4..i * 4 + 4].copy_from_slice(&[l.p[0], l.p[1], l.p[2], l.r]); lc[i * 4..i * 4 + 4].copy_from_slice(&[l.c[0], l.c[1], l.c[2], l.k]); }
+    (lp, lc)
+}
 fn key(m: &Mood) -> (V3, V3) { let l = m.key; let k = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt().max(1e-4); ([l[0] / k, l[1] / k, l[2] / k], m.key_c) }
 /// 1 on the beat, falling to 0 before the next one.
 pub fn beat(t: f32) -> f32 { let f = (t * 2.1).rem_euclid(1.0); (1.0 - f) * (1.0 - f) }

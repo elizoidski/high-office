@@ -117,6 +117,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state: ElementState::Pressed, button: winit::event::MouseButton::Left, .. } => {
                 if self.game.wants_mouse_lock() { self.game.input.click(); } else { self.game.pointer_down(self.cursor.0, self.cursor.1); }
             }
+            WindowEvent::MouseInput { state: ElementState::Released, button: winit::event::MouseButton::Left, .. } => self.game.input.release(),
             WindowEvent::RedrawRequested => self.redraw(el),
             _ => {}
         }

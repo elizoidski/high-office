@@ -1,8 +1,16 @@
 // HIGH OFFICE — THE GARAGE (chill mode): first-person loop (port of js/garage/main.js).
 // Movement + collision, interaction, the trip model, rendering (scene → post FX → canvas), HUD, trip journal,
-// menu, blackouts and memory gaps. The room is drawn with raw OpenGL; the HUD with the 2D canvas on top.
+// menu, blackouts and memory gaps. The place itself is in room.rs and is drawn by the 3D stage renderer (set3d);
+// what you can do in it is in fun.rs. The HUD is drawn with the 2D canvas on top.
+pub mod arcade;
+pub mod book;
 pub mod critters;
+pub mod drive;
 pub mod engine;
+pub mod fun;
+pub mod pals;
+pub mod pool;
+pub mod room;
 pub mod trips;
 pub mod world;
 
@@ -15,8 +23,10 @@ use crate::audio;
 use crate::gfx::{rad, rnd, Ctx, Img};
 use crate::input::{Input, A};
 use crate::plat::{self, KeyCode};
+use crate::set3d::{Finish, Moving, Pic, RoomShot, Set3D, V3};
 use critters::{Critters, Eye};
 use engine::*;
+use fun::{Act, Cam, Fun, Pad, Told};
 use trips::{drugs, Chans, Ev, Trips};
 use world::{Kind, Seat, World};
 
@@ -27,7 +37,7 @@ fn pick_of<T: Copy>(l: &[T]) -> T { l[((rnd() * l.len() as f32) as usize).min(l.
 
 pub struct Settings { pub vis: f32, pub safe: bool, pub sens: f32 }
 struct Player { x: f32, z: f32, yaw: f32, pitch: f32, t_yaw: f32, t_pitch: f32, seat: Option<Seat>, eye: f32, bob: f32, vx: f32, vz: f32 }
-impl Default for Player { fn default() -> Self { Player { x: 0.0, z: 4.4, yaw: 0.0, pitch: -0.08, t_yaw: 0.0, t_pitch: -0.08, seat: None, eye: 1.65, bob: 0.0, vx: 0.0, vz: 0.0 } } }
+impl Default for Player { fn default() -> Self { Player { x: 0.0, z: 6.1, yaw: 0.0, pitch: -0.08, t_yaw: 0.0, t_pitch: -0.08, seat: None, eye: 1.65, bob: 0.0, vx: 0.0, vz: 0.0 } } }
 struct Toast { msg: String, col: String, t: f32, dur: f32 }
 struct Puff { x: f32, y: f32, vx: f32, vy: f32, r: f32, t: f32, life: f32 }
 struct Held { id: &'static str, t: f32, smoke: bool, puffed: bool }
@@ -36,13 +46,32 @@ struct Thought { text: &'static str, col: String, t: f32 }
 struct Buf { t: Target, img: Img }
 
 pub struct Garage {
-    gl: Gl, scene: Prog, post: Prog, vao: glow::VertexArray,
+    gl: Gl, post: Prog, vao: glow::VertexArray,
     world: World, crit: Critters, trips: Trips, ch: Chans,
-    rt: Option<Target>, bufs: Option<[Buf; 2]>, shown: usize, size: (u32, u32),
+    bufs: Option<[Buf; 2]>, shown: usize, size: (u32, u32),
     set: Settings, p: Player, t: f32, wt: f32, pub started: bool, pub menu: bool, sel: usize, menu_hits: Vec<(f32, f32, f32, f32)>,
     target: Option<usize>, held: Option<Held>, toasts: Vec<Toast>, later: Vec<(f32, &'static str, &'static str, f32)>, cool: f32, tv: usize,
     journal: bool, black: Option<Black>, gap: f32, puffs: Vec<Puff>, said: HashSet<&'static str>, thought: Option<Thought>, think_t: f32,
     freeze: f32, frame_n: u32, scr: i32, station: usize, muted: bool, exit: bool, pin_journal: bool, j_page: usize, j_pages: usize,
+    /// light switch setting, and the garage door: how far up it is and where it is going
+    mood: usize, door: f32, door_to: f32,
+    /// the things to do, this frame's controls for them, whether the button has been let go since one began, and what the whiteboard shows
+    fun: Fun, pad: Pad, armed: bool, board: u32, view: Cam, hyd: f32,
+}
+/// Pictures standing in the room this frame.
+#[derive(Default)]
+pub struct Pics { pub mb: MB, pub v: Vec<Pic> }
+impl Pics {
+    pub fn add(&mut self, tex: glow::Texture, emis: f32, cut: f32, alpha: f32, f: impl FnOnce(&mut MB)) {
+        let from = self.mb.d.len(); f(&mut self.mb); let to = self.mb.d.len();
+        if let Some(l) = self.v.last_mut() { if l.tex == tex && l.emis == emis && l.cut == cut && l.alpha == alpha && l.to == from { l.to = to; return; } }
+        self.v.push(Pic { tex, emis, cut, alpha, from, to });
+    }
+    /// A picture standing at `p` (its foot) that turns to face the camera at `e`.
+    pub fn stand(&mut self, tex: glow::Texture, p: V3, w: f32, h: f32, e: V3, col: [f32; 4], emis: f32) {
+        let a = (e[0] - p[0]).atan2(e[2] - p[2]); let (s, k) = a.sin_cos(); let q = |x: f32, y: f32| [p[0] + k * x * w, p[1] + y * h, p[2] - s * x * w];
+        self.add(tex, emis, 0.4, 1.0, |m| { m.quad(q(-0.5, 0.0), q(0.5, 0.0), q(0.5, 1.0), q(-0.5, 1.0), col); });
+    }
 }
 
 fn load_settings() -> Settings {
@@ -63,17 +92,17 @@ fn color_of(id: &str) -> String { match id { "caffeine" => "#c98a4b".into(), "al
 impl Garage {
     pub fn new(c: &mut Ctx) -> Result<Garage, String> {
         let gl = c.gl.clone().ok_or("no GL context")?;
-        let scene = compile(&gl, SCENE_VS, SCENE_FS, SCENE_U).map_err(|e| format!("scene shader: {e}"))?;
         let post = compile(&gl, QUAD_VS, trips::POST_FS, trips::POST_U).map_err(|e| format!("post shader: {e}"))?;
         let world = world::build(c, &gl);
-        let crit = Critters::new(c, &gl, world.aq);
+        let crit = Critters::new(c, &gl, room::AQ);
         let vao = unsafe { gl.create_vertex_array()? };
         c.rebind_target();
         Ok(Garage {
-            gl, scene, post, vao, world, crit, trips: Trips::default(), ch: Chans::default(), rt: None, bufs: None, shown: 0, size: (0, 0),
+            gl, post, vao, world, crit, trips: Trips::default(), ch: Chans::default(), bufs: None, shown: 0, size: (0, 0),
             set: load_settings(), p: Player::default(), t: 0.0, wt: 0.0, started: false, menu: true, sel: 0, menu_hits: vec![],
             target: None, held: None, toasts: vec![], later: vec![], cool: 0.0, tv: 0, journal: false, black: None, gap: 0.0, puffs: vec![],
-            said: HashSet::new(), thought: None, think_t: 6.0, freeze: 0.0, frame_n: 0, scr: -1, station: 0, muted: false, exit: false, pin_journal: false, j_page: 0, j_pages: 1,
+            said: HashSet::new(), thought: None, think_t: 6.0, freeze: 0.0, frame_n: 0, scr: -1, station: 0, muted: false, exit: false, pin_journal: false, j_page: 0, j_pages: 1, mood: 0, door: 1.0, door_to: 1.0,
+            fun: Fun::load(), pad: Pad::default(), armed: true, board: u32::MAX, view: Cam { e: [0.0; 3], yaw: 0.0, pitch: 0.0, fov: 70.0 }, hyd: 0.0,
         })
     }
     /// Come in (fresh or again): the trip model and player reset, the world stays loaded.
@@ -81,9 +110,10 @@ impl Garage {
         self.trips = Trips::default(); self.ch = Chans::default(); self.p = Player::default(); self.said.clear();
         self.toasts.clear(); self.later.clear(); self.puffs.clear(); self.held = None; self.black = None; self.thought = None;
         self.gap = 0.0; self.freeze = 0.0; self.think_t = 6.0; self.started = false; self.menu = true; self.sel = 0; self.exit = false;
-        audio::garage_enter(self.station);
+        self.fun.stop(&mut Told::default()); self.fun.pals.tex = self.world.pals.iter().map(|p| p.tex).collect();
+        audio::garage_beat(self.fun.mixer.beat); audio::garage_enter(self.station);
     }
-    pub fn leave(&mut self) { audio::garage_exit(); }
+    pub fn leave(&mut self) { self.fun.stop(&mut Told::default()); self.fun.book.flush(); audio::garage_exit(); }
     pub fn wants_lock(&self) -> bool { !self.menu }
     fn save(&self) {
         if crate::game::test_mode() { return; }
@@ -105,7 +135,7 @@ impl Garage {
     fn pick(&self) -> Option<usize> {
         let e = self.eye_pos(); let f = self.forward(); let mut best = None; let mut bt = 2.7f32;
         for (i, it) in self.world.interact.iter().enumerate() {
-            if self.p.seat.is_some() && it.kind == Kind::Seat { continue; } // already sitting: reach past the cushions
+            if self.p.seat.is_some() && it.kind == Kind::Seat || it.kind == Kind::Tv && e[2] < -2.5 { continue; } // already sitting: reach past the cushions
             let (vx, vy, vz) = (it.x - e[0], it.y - e[1], it.z - e[2]); let tp = vx * f[0] + vy * f[1] + vz * f[2];
             if tp < 0.15 || tp > bt { continue; }
             let (px, py, pz) = (vx - f[0] * tp, vy - f[1] * tp, vz - f[2] * tp);
@@ -150,20 +180,45 @@ impl Garage {
             Kind::Seat => if let Some(s) = it.seat { self.sit(s); },
             Kind::Tv => { self.tv = (self.tv + 1) % world::TV_CH.len(); audio::garage_sfx("tv"); self.toast(format!("TV: {}", world::TV_CH[self.tv]), "#ffffff", 4.0); }
             Kind::Juke => { self.station = (self.station + 1) % audio::STATIONS.len(); audio::garage_station(self.station); self.toast(format!("Jukebox: {}", audio::STATIONS[self.station]), "#ff9fe6", 4.0); }
-            Kind::Arcade => self.exit = true,
-            Kind::Car => { audio::garage_sfx("door"); self.toast("It's a car under a cover. You're in no state to drive anyway.", "#9fe3ff", 4.0); }
-            Kind::Door => { audio::garage_sfx("door"); self.toast("Nobody drives tonight. Stay in.", "#9fe3ff", 4.0); }
-            Kind::Pool => {
-                audio::garage_sfx("pool");
-                self.toast(pick_of(&["You sink the 8-ball first. Classic.", "Clean break. Nothing goes in.", "You chalk the cue for a full minute.", "Bank shot! (You were aiming for a different ball.)"]), "#b8ffcc", 4.0);
+            Kind::Act => self.start(it.act),
+        }
+    }
+    fn start(&mut self, act: &'static str) {
+        match act {
+            "fight" => self.exit = true,
+            "lights" => { self.mood = (self.mood + 1) % 4; audio::garage_sfx("click"); self.toast(format!("Lights: {}", room::MOODS[self.mood]), "#ffe6a0", 3.0); if self.mood == 1 { self.say_once("party", "Word gets around fast. Expect company.", "#ff9fe6"); } }
+            "door" => { self.door_to = 1.0 - self.door_to; audio::garage_sfx("shutter"); }
+            _ => {
+                let mut told = Told::default(); if self.fun.start(act, &mut told, self.t) { self.p.seat = None; self.armed = false; self.toasts.retain(|q| q.t > 0.2); }
+                self.hear(told);
             }
         }
     }
+    /// Do what an activity asks for.
+    fn hear(&mut self, told: Told) {
+        for (m, col, d) in told.say { self.toast(m, col, d); }
+        if told.open_door && self.door_to < 1.0 { self.door_to = 1.0; audio::garage_sfx("shutter"); }
+        if let Some(s) = told.station { if self.station != s { self.station = s; audio::garage_station(s); } }
+        if let Some((x, z, yaw)) = told.stand { self.p.x = x; self.p.z = z; self.p.yaw = yaw; self.p.t_yaw = yaw; self.p.t_pitch = -0.1; self.p.pitch = -0.1; self.collide(); }
+    }
+    fn quit_act(&mut self) { let mut told = Told::default(); self.fun.stop(&mut told); self.hear(told); audio::garage_sfx("click"); }
+    /// Things that move about keep their "press E" spot with them.
+    fn sync(&mut self) {
+        let car = self.fun.drive.car.p; let rc = self.fun.drive.rc.p; let dog = self.fun.pals.dog.p; let ball = self.fun.pals.dog.ball(); let off = self.fun.drive.off;
+        for it in &mut self.world.interact {
+            if it.kind != Kind::Act { continue; }
+            match it.act { "car" => { it.x = car[0]; it.z = car[2]; it.verb = if off { "Drive" } else { "Uncover" }; } "rc" => { it.x = rc[0]; it.z = rc[2]; it.y = rc[1] + 0.2; } "dog" => { it.x = dog[0]; it.z = dog[2]; it.y = 0.32; } "toy" => { let b = ball.unwrap_or([0.0, -50.0, 0.0]); it.x = b[0]; it.y = b[1]; it.z = b[2]; } _ => {} }
+        }
+    }
+    /// Everything solid right now: the furniture, the door when it is down, and the parked car.
+    fn solid(&self, car: bool) -> Vec<world::Collider> {
+        let mut v = self.world.colliders.clone(); if self.door < 0.6 { v.push(world::Collider { x0: room::DOOR.0, z0: -room::RD - 0.1, x1: room::DOOR.1, z1: -room::RD + 0.12 }); }
+        if car { for (x, z, r) in self.fun.drive.car_box() { let q = r * 0.62; v.push(world::Collider { x0: x - q, z0: z - q, x1: x + q, z1: z + q }); } } v
+    }
     fn collide(&mut self) {
-        let r = 0.28; let (x0, x1, z0, z1) = self.world.bounds;
-        let p = &mut self.p;
-        p.x = clamp(p.x, x0, x1); p.z = clamp(p.z, z0, z1);
-        for c in &self.world.colliders {
+        let r = 0.28; let solid = self.solid(true); let p = &mut self.p;
+        p.z = clamp(p.z, -28.6, room::RD - 0.32); let lx = if p.z < -room::RD { 33.0 } else { room::RW - 0.3 }; p.x = clamp(p.x, -lx, lx);
+        for c in &solid {
             let (qx, qz) = (clamp(p.x, c.x0, c.x1), clamp(p.z, c.z0, c.z1)); let (dx, dz) = (p.x - qx, p.z - qz); let d = (dx * dx + dz * dz).sqrt();
             if d < r {
                 if d > 1e-4 { p.x = qx + dx / d * r; p.z = qz + dz / d * r; }
@@ -178,12 +233,13 @@ impl Garage {
 
     // ---------------------------------------------------------------- update
     fn update(&mut self, dt: f32, mv: (f32, f32), sprint: bool) -> Chans {
+        self.door += clamp(self.door_to - self.door, -dt * 0.42, dt * 0.42);
         self.t += dt; self.cool = (self.cool - dt).max(0.0);
         self.trips.seated = self.p.seat.is_some();
         let ch = self.trips.update(dt);
         let g = |k: &str| ch.g(k);
         self.wt += dt * (1.0 - g("slow") * 0.45).max(0.5);
-        let locked = !self.menu;
+        let locked = !self.menu && !self.fun.busy();
         // look (lag = ketamine, benzos, nitrous... the camera trails your hand)
         let lag = g("lag"); let f = 1.0 - (-dt * 28.0 / (1.0 + 9.0 * lag)).exp();
         // spice: every so often you lock up, staring at nothing, and can't move or look away
@@ -278,6 +334,12 @@ impl Garage {
             }
         }
         if let Some(t) = &mut self.thought { t.t += dt; if t.t > 6.0 { self.thought = None; } }
+        // whatever you are up to, and everything that goes on anyway
+        if dt > 0.0 {
+            let you = self.you(); let walls = self.solid(self.fun.act != Act::Car); let mut pad = std::mem::take(&mut self.pad);
+            if !self.armed { if !pad.held { self.armed = true; } pad.held = false; pad.click = false; }
+            let told = self.fun.step(&pad, &you, &walls, self.mood, self.door, clamp(g("alcohol"), 0.0, 3.0) * 0.4, self.t, dt); self.hear(told); self.sync();
+        }
         // fish, kelp and whatever else you're seeing
         let e = Eye { t: self.t, eye: self.eye_pos(), fwd: self.forward(), yaw: self.p.yaw };
         for (m, col) in self.crit.update(dt, &ch, &e) { self.toast(m, col, 6.0); }
@@ -289,131 +351,123 @@ impl Garage {
     // ---------------------------------------------------------------- render
     fn ensure_targets(&mut self, c: &mut Ctx) {
         let (w, h) = c.frame_px();
-        if self.size == (w, h) && self.rt.is_some() { return; }
+        if self.size == (w, h) && self.bufs.is_some() { return; }
         self.free_targets(c);
         let gl = self.gl.clone();
-        self.rt = target(&gl, w, h, true);
         let mut mk = || -> Option<Buf> { let t = target(&gl, w, h, false)?; let img = c.wrap_native(t.tex, w, h)?; Some(Buf { t, img }) };
         if let (Some(a), Some(b)) = (mk(), mk()) { self.bufs = Some([a, b]); }
         self.size = (w, h); self.shown = 0;
         c.rebind_target();
     }
-    fn free_targets(&mut self, c: &mut Ctx) {
-        if let Some(r) = self.rt.take() { free_target(&self.gl, &r); }
-        if let Some(b) = self.bufs.take() { for x in b { c.delete_image(x.img); free_target(&self.gl, &x.t); } }
+    fn free_targets(&mut self, c: &mut Ctx) { if let Some(b) = self.bufs.take() { for x in b { c.delete_image(x.img); free_target(&self.gl, &x.t); } } }
+    /// Where your own eyes are.
+    fn you(&self) -> Cam {
+        let seated = self.p.seat.is_some();
+        Cam { e: [self.p.x, self.p.eye + if seated { 0.0 } else { (self.p.bob * 2.0).sin().abs() * 0.035 }, self.p.z], yaw: self.p.yaw, pitch: self.p.pitch, fov: 70.0 }
     }
-    fn render(&mut self, c: &mut Ctx, ch: &Chans) {
+    fn render(&mut self, c: &mut Ctx, ch: &Chans, set: &mut Set3D) {
         self.ensure_targets(c);
-        let (Some(rt), Some(bufs)) = (&self.rt, &self.bufs) else { return };
         let g = |k: &str| ch.g(k); let (t, wt) = (self.t, self.wt); let vis = self.set.vis;
-        // the screens are canvases the 2D renderer draws into (30 fps); flush so they're on the GPU before the 3D pass
+        // the screens are canvases the 2D renderer draws into (30 fps)
         let fr = (t * 30.0) as i32;
         if fr != self.scr {
-            self.scr = fr;
-            let psy = clamp((g("warp") + g("geoL") + g("geoO") + g("kal") + g("chroma")) * vis, 0.0, 2.0);
-            let w = &self.world;
+            self.scr = fr; let psy = clamp((g("warp") + g("geoL") + g("geoO") + g("kal") + g("chroma")) * vis, 0.0, 2.0); let w = &self.world;
             c.begin_offscreen(w.tv.img, false); world::draw_tv(c, self.tv, wt, psy); c.end_offscreen();
-            c.begin_offscreen(w.arc.img, false); world::draw_arcade(c, wt); c.end_offscreen();
-            c.begin_offscreen(w.aqua.img, false); world::draw_glass(c, 128.0, 128.0, wt, psy * 0.5); c.end_offscreen();
+            c.begin_offscreen(w.arc[0].img, false); world::draw_arcade(c, wt); c.end_offscreen();
+            // the two cabinets take turns unless someone is close enough to care
+            let near = self.fun.act == Act::Road || self.fun.act == Act::Bricks || (self.p.x - 4.7).hypot(self.p.z - 7.0) < 3.5; let k = world::ARC.0 / 320.0; let (b1, b2) = (self.fun.book.best("road"), self.fun.book.best("bricks"));
+            if near || fr % 4 == 0 { c.begin_offscreen(w.arc[1].img, false); c.save(); c.scale(k, k); self.fun.arcade.road.draw(c, b1); c.restore(); c.end_offscreen(); }
+            if near || fr % 4 == 2 { c.begin_offscreen(w.arc[2].img, false); c.save(); c.scale(k, k); self.fun.arcade.bricks.draw(c, b2); c.restore(); c.end_offscreen(); }
         }
-        c.flush();
+        if self.board != self.fun.book.done { self.board = self.fun.book.done; c.begin_offscreen(self.world.board.img, false); self.fun.book.draw_board(c, world::BOARD_PX.0, world::BOARD_PX.1); c.end_offscreen(); }
+        let you = self.you(); let cam = self.fun.cam(you, t); self.view = cam; self.fun.pals.paint(c, &self.world.pals, &cam);
         // camera
-        let fov = (72.0 + clamp(g("fov"), 0.0, 1.5) * 14.0 + clamp(g("speed"), 0.0, 1.0) * 4.0).to_radians();
-        let rl = g("roll") + g("nausea") * 0.5; let seated = self.p.seat.is_some();
-        let roll = rl * 0.09 * (t * 0.8).sin() + rl * 0.04 * (t * 1.9).sin() + if seated { 0.0 } else { (self.p.bob * 2.0).sin() * 0.004 };
-        let e = [self.p.x, self.p.eye + if seated { 0.0 } else { (self.p.bob * 2.0).sin().abs() * 0.035 }, self.p.z]; let f = self.forward();
-        let (rx, rz) = (self.p.yaw.cos(), self.p.yaw.sin());
-        let up0 = [-f[0] * f[1], 1.0 - f[1] * f[1], -f[2] * f[1]]; let ul = (up0[0] * up0[0] + up0[1] * up0[1] + up0[2] * up0[2]).sqrt().max(1e-6);
-        let (cr, sr) = (roll.cos(), roll.sin());
-        let up = [up0[0] / ul * cr + rx * sr, up0[1] / ul * cr, up0[2] / ul * cr + rz * sr];
-        let (w, h) = (rt.w as i32, rt.h as i32);
-        let vp = mul(&persp(fov, w as f32 / h as f32, 0.05, 60.0), &look(e, [e[0] + f[0], e[1] + f[1], e[2] + f[2]], up));
-        // lights
-        const LAVA: [[f32; 3]; 4] = [[1.0, 0.35, 0.2], [1.0, 0.2, 0.6], [0.6, 0.3, 1.0], [0.2, 0.8, 1.0]];
-        const TVC: [[f32; 3]; 4] = [[0.3, 0.55, 1.0], [0.8, 0.8, 1.0], [0.5, 1.0, 0.6], [0.8, 0.8, 0.8]];
-        let lava = { let a = (wt * 0.07) % LAVA.len() as f32; let i = a as usize % LAVA.len(); let u = a - i as f32; let (c0, c1) = (LAVA[i], LAVA[(i + 1) % LAVA.len()]); [c0[0] + (c1[0] - c0[0]) * u, c0[1] + (c1[1] - c0[1]) * u, c0[2] + (c1[2] - c0[2]) * u] };
-        let mut lp = [0.0f32; 64]; let mut lc = [0.0f32; 64]; let mut n = 0;
-        for (i, l) in self.world.lights.iter().enumerate().take(16) {
-            let fi = i as f32; let mut k = l.base; let mut col = l.c;
-            match l.tag {
-                "tube" => if (wt * 37.0 + fi * 3.0).sin() > 0.995 && i == 1 { k *= 0.3; },
-                "tv" => { col = TVC[self.tv]; k *= 0.7 + 0.3 * (wt * 7.0).sin() * (wt * 2.3).sin(); }
-                "lava" => col = lava,
-                "neon" => k *= 0.9 + 0.1 * (wt * 3.0 + fi).sin(),
-                "aqua" => k *= 0.82 + 0.12 * (wt * 2.1 + fi).sin() + 0.06 * (wt * 5.3 + fi * 2.0).sin(), // rippling caustic light
-                _ => {}
-            }
-            k *= 1.0 + g("bloom") * 0.25 * (wt * 1.3 + fi).sin(); // lights seem to breathe on psychedelics/MDMA
-            lp[n * 4..n * 4 + 4].copy_from_slice(&[l.x, l.y, l.z, l.r]); lc[n * 4..n * 4 + 4].copy_from_slice(&[col[0], col[1], col[2], k]); n += 1;
-        }
-        let gl = &self.gl; let sc = &self.scene; let u = |k: &str| sc.u(k);
-        let next = 1 - self.shown;
+        let (e, yaw, pitch, fov) = (cam.e, cam.yaw, cam.pitch, cam.fov); let own = !self.fun.busy(); let fov = (fov + clamp(g("fov"), 0.0, 1.5) * 14.0 + clamp(g("speed"), 0.0, 1.0) * 4.0).to_radians();
+        let rl = g("roll") + g("nausea") * 0.5; let seated = self.p.seat.is_some(); let cp = pitch.cos(); let f = [yaw.sin() * cp, pitch.sin(), -yaw.cos() * cp];
+        let roll = rl * 0.09 * (t * 0.8).sin() + rl * 0.04 * (t * 1.9).sin() + if seated || !own { 0.0 } else { (self.p.bob * 2.0).sin() * 0.004 };
+        let (rx, rz) = (yaw.cos(), yaw.sin()); let up0 = [-f[0] * f[1], 1.0 - f[1] * f[1], -f[2] * f[1]]; let ul = (up0[0] * up0[0] + up0[1] * up0[1] + up0[2] * up0[2]).sqrt().max(1e-6);
+        let (cr, sr) = (roll.cos(), roll.sin()); let up = [up0[0] / ul * cr + rx * sr, up0[1] / ul * cr, up0[2] / ul * cr + rz * sr];
+        let right = [f[1] * up[2] - f[2] * up[1], f[2] * up[0] - f[0] * up[2], f[0] * up[1] - f[1] * up[0]];
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32); const NEAR: f32 = 0.05; let pm = persp(fov, w / h, NEAR, 260.0);
+        let vp = mul(&pm, &look(e, [e[0] + f[0], e[1] + f[1], e[2] + f[2]], up));
+        // lamps
+        const LAVA: [V3; 4] = [[1.0, 0.25, 0.10], [1.0, 0.10, 0.45], [0.45, 0.15, 1.0], [0.10, 0.65, 1.0]]; const TVC: [V3; 4] = [[0.15, 0.38, 1.0], [0.70, 0.70, 1.0], [0.30, 1.0, 0.42], [0.70, 0.70, 0.75]];
+        let lava = { let a = (wt * 0.07) % 4.0; let i = a as usize % 4; let u = a.fract(); let (p, q) = (LAVA[i], LAVA[(i + 1) % 4]); [p[0] + (q[0] - p[0]) * u, p[1] + (q[1] - p[1]) * u, p[2] + (q[2] - p[2]) * u] };
+        let flick = 0.75 + 0.25 * (wt * 7.0).sin() * (wt * 2.3).sin(); let tvc = TVC[self.tv].map(|v| v * flick);
+        let mut lamps = room::lamps(self.mood, wt, tvc, lava, self.station < 3); let breathe = g("bloom") * 0.25; if breathe > 0.0 { for (i, l) in lamps.iter_mut().enumerate() { l.k *= 1.0 + breathe * (wt * 1.3 + i as f32).sin(); } }
+        // everything that moves
+        let mut mv = Moving::default(); let mut pics = Pics::default(); let mut parts: Vec<(&'static str, M4)> = vec![];
+        self.place(&mut mv, &mut pics, &mut parts, e, f, lava);
+        let mut mood = room::mood(self.mood, self.door); if e[2] < -room::RD { mood.part.0 = 0.0; }
+        let shot = RoomShot { stage: "garage", t: wt, vp, eye: e, basis: [right, up, [-f[0], -f[1], -f[2]]], focal: (pm[0], pm[5]), near: NEAR, mood, lamps: &lamps, mv: &mv, pic_mb: &pics.mb, pics: &pics.v, parts: &parts, drift: clamp(g("drift") * vis, 0.0, 1.0), blur: 0.0, dust: [e[0] - 8.0, e[0] + 8.0, e[2] - 8.0, e[2] + 8.0] };
+        let Some((scene, ..)) = set.room(c, &shot) else { return };
+        let Some(bufs) = &self.bufs else { return };
+        let gl = &self.gl; let next = 1 - self.shown;
         unsafe {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(rt.fb)); gl.viewport(0, 0, w, h);
-            gl.disable(glow::CULL_FACE); gl.disable(glow::SCISSOR_TEST); gl.disable(glow::STENCIL_TEST); gl.disable(glow::BLEND); gl.color_mask(true, true, true, true); gl.depth_mask(true);
-            gl.clear_color(0.02, 0.02, 0.03, 1.0); gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT); gl.enable(glow::DEPTH_TEST); gl.depth_func(glow::LESS);
-            gl.use_program(Some(sc.p));
-            gl.uniform_matrix_4_f32_slice(u("uVP"), false, &vp); gl.uniform_3_f32(u("uCam"), e[0], e[1], e[2]);
-            gl.uniform_3_f32(u("uAmb"), 0.3, 0.29, 0.34);
-            gl.uniform_4_f32_slice(u("uLPos"), &lp); gl.uniform_4_f32_slice(u("uLCol"), &lc); gl.uniform_1_i32(u("uLN"), n as i32);
-            gl.uniform_1_f32(u("uTime"), wt); gl.uniform_1_f32(u("uDrift"), clamp(g("drift") * vis, 0.0, 1.0));
-            gl.uniform_3_f32(u("uFog"), 0.03, 0.03, 0.05); gl.uniform_1_f32(u("uFogD"), 0.012 + g("blur") * 0.02);
-            gl.uniform_matrix_4_f32_slice(u("uModel"), false, &ident()); gl.uniform_1_i32(u("uTex"), 0); gl.active_texture(glow::TEXTURE0);
-            gl.uniform_1_f32(u("uAlpha"), 1.0); gl.uniform_1_f32(u("uCut"), 0.0);
-            for d in self.world.draws.iter().filter(|d| d.glass == 0.0) {
-                gl.bind_texture(glow::TEXTURE_2D, Some(d.tex)); gl.uniform_1_f32(u("uEmis"), if d.emis { 1.0 } else { 0.0 });
-                if d.name == "lava" { gl.uniform_4_f32(u("uTint"), lava[0], lava[1], lava[2], 1.0); } else { gl.uniform_4_f32(u("uTint"), 1.0, 1.0, 1.0, 1.0); }
-                gl.bind_vertex_array(Some(d.mesh.vao)); gl.draw_arrays(glow::TRIANGLES, 0, d.mesh.count);
-            }
-            // item billboards (always face you; the targeted one lights up, snacks glow when the munchies hit)
-            gl.uniform_1_f32(u("uCut"), 0.45); gl.bind_vertex_array(Some(self.world.bb_quad.vao));
-            let munch = self.trips.body.munch; let hot_bb = self.target.and_then(|i| self.world.interact[i].bb);
-            for (i, b) in self.world.billboards.iter().enumerate() {
-                let hot = hot_bb == Some(i); let glowy = b.kind == Kind::Snack && munch > 0.5;
-                let a = (e[0] - b.x).atan2(e[2] - b.z); let lift = if hot { 0.02 + (t * 6.0).sin() * 0.01 } else { 0.0 };
-                gl.uniform_matrix_4_f32_slice(u("uModel"), false, &trs(b.x, b.y + lift, b.z, a, b.h, b.h, 1.0));
-                let k = if hot { 1.6 } else if glowy { 1.2 + 0.25 * (t * 4.0).sin() } else { 1.0 };
-                gl.uniform_4_f32(u("uTint"), k, k, k * if glowy && !hot { 0.85 } else { 1.0 }, 1.0);
-                gl.uniform_1_f32(u("uEmis"), if hot { 1.0 } else { 0.0 });
-                gl.bind_texture(glow::TEXTURE_2D, Some(b.tex)); gl.draw_arrays(glow::TRIANGLES, 0, self.world.bb_quad.count);
-            }
-            // fish, kelp, bubbles and hallucinations
-            for s in self.crit.sprites(&Eye { t, eye: e, fwd: f, yaw: self.p.yaw }) {
-                let a = (e[0] - s.x).atan2(e[2] - s.z);
-                gl.uniform_matrix_4_f32_slice(u("uModel"), false, &trs(s.x, s.y - s.h / 2.0, s.z, a, if s.flip { -s.w } else { s.w }, s.h, 1.0));
-                gl.uniform_4_f32(u("uTint"), s.tint[0], s.tint[1], s.tint[2], 1.0); gl.uniform_1_f32(u("uEmis"), if s.emis { 1.0 } else { 0.0 });
-                gl.bind_texture(glow::TEXTURE_2D, Some(s.tex)); gl.draw_arrays(glow::TRIANGLES, 0, self.world.bb_quad.count);
-            }
-            // the aquarium glass: blended over everything behind it, without hiding what's in front
-            gl.enable(glow::BLEND); gl.blend_equation(glow::FUNC_ADD); gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA); gl.depth_mask(false); gl.uniform_1_f32(u("uCut"), 0.0);
-            gl.uniform_matrix_4_f32_slice(u("uModel"), false, &ident()); gl.uniform_4_f32(u("uTint"), 1.0, 1.0, 1.0, 1.0);
-            for d in self.world.draws.iter().filter(|d| d.glass > 0.0) {
-                gl.uniform_1_f32(u("uAlpha"), d.glass); gl.uniform_1_f32(u("uEmis"), if d.emis { 1.0 } else { 0.0 });
-                gl.bind_texture(glow::TEXTURE_2D, Some(d.tex)); gl.bind_vertex_array(Some(d.mesh.vao)); gl.draw_arrays(glow::TRIANGLES, 0, d.mesh.count);
-            }
-            gl.depth_mask(true); gl.disable(glow::BLEND); gl.disable(glow::DEPTH_TEST);
-            // post FX into the buffer we aren't showing; the one we were showing is the "previous frame" for tracers
+            // trip effects into the buffer we aren't showing; the one we were showing is the "previous frame" for tracers
+            gl.disable(glow::BLEND); gl.disable(glow::DEPTH_TEST); gl.disable(glow::CULL_FACE); gl.disable(glow::SCISSOR_TEST); gl.color_mask(true, true, true, true);
             let po = &self.post; let pu = |k: &str| po.u(k);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(bufs[next].t.fb)); gl.viewport(0, 0, w, h);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(bufs[next].t.fb)); gl.viewport(0, 0, w as i32, h as i32);
             gl.use_program(Some(po.p));
             let (us, tint) = trips::uniforms(ch, t, vis, self.set.safe);
             for (k, v) in &us { gl.uniform_1_f32(pu(k), *v); }
             gl.uniform_3_f32(pu("uTint"), tint[0], tint[1], tint[2]);
-            gl.uniform_2_f32(pu("uRes"), w as f32, h as f32); gl.uniform_1_f32(pu("uT"), t); gl.uniform_1_f32(pu("uHR"), self.trips.body.hr);
+            gl.uniform_2_f32(pu("uRes"), w, h); gl.uniform_1_f32(pu("uT"), t); gl.uniform_1_f32(pu("uHR"), self.trips.body.hr);
             let mut dark = 0.0f32;
             if let Some(b) = &self.black { dark = if b.t < 1.5 { b.t / 1.5 } else if b.t < 6.0 { 1.0 } else { 1.0 - (b.t - 6.0) / 1.5 }; }
             if self.gap > 0.0 { dark = dark.max(if self.gap > 1.0 { (1.4 - self.gap) / 0.4 } else { self.gap }); }
             gl.uniform_1_f32(pu("uDark"), clamp(dark, 0.0, 1.0));
-            gl.active_texture(glow::TEXTURE0); gl.bind_texture(glow::TEXTURE_2D, Some(rt.tex)); gl.uniform_1_i32(pu("uScene"), 0);
             gl.active_texture(glow::TEXTURE1); gl.bind_texture(glow::TEXTURE_2D, Some(bufs[self.shown].t.tex)); gl.uniform_1_i32(pu("uPrev"), 1);
+            gl.active_texture(glow::TEXTURE0); gl.bind_texture(glow::TEXTURE_2D, Some(scene)); gl.uniform_1_i32(pu("uScene"), 0);
             gl.bind_vertex_array(Some(self.vao)); gl.draw_arrays(glow::TRIANGLES, 0, 3);
             // hand GL back to femtovg
             gl.bind_vertex_array(None); gl.use_program(None);
-            gl.bind_texture(glow::TEXTURE_2D, None); gl.active_texture(glow::TEXTURE0); gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.active_texture(glow::TEXTURE1); gl.bind_texture(glow::TEXTURE_2D, None); gl.active_texture(glow::TEXTURE0); gl.bind_texture(glow::TEXTURE_2D, None);
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
         self.shown = next;
         c.rebind_target();
+    }
+    /// Put every moving thing in its place for this frame. `e`, `f` = the camera and the way it looks.
+    fn place(&self, mv: &mut Moving, pics: &mut Pics, parts: &mut Vec<(&'static str, M4)>, e: V3, f: V3, lava: V3) {
+        use crate::set3d::sets::*;
+        let (t, wt) = (self.t, self.wt); let w = &self.world;
+        // the roll-up door: five sections on a track that bends back under the ceiling
+        let (dl, dr, dh) = room::DOOR; let ph = dh / 5.0; const R: f32 = 0.35; let l1 = dh - R; let arc = R * std::f32::consts::FRAC_PI_2;
+        let track = |s: f32| if s < l1 { (s, 0.0) } else if s < l1 + arc { let a = (s - l1) / R; (l1 + R * a.sin(), R * (1.0 - a.cos())) } else { (dh, R + s - l1 - arc) };
+        for i in 0..5 { let s = i as f32 * ph + self.door * dh; let (a, b) = (track(s), track(s + ph)); parts.push(("panel", room::pose([(dl + dr) / 2.0, a.0, -room::RD + 0.05 + a.1], 0.0, (b.1 - a.1).atan2(b.0 - a.0), 0.0))); }
+        // screens
+        let screen = |m: &mut MB, x: f32, y: f32, z: f32, w: f32, h: f32, lean: f32, s: f32| { m.quad([x - s * w / 2.0, y - h / 2.0, z - lean], [x + s * w / 2.0, y - h / 2.0, z - lean], [x + s * w / 2.0, y + h / 2.0, z + lean], [x - s * w / 2.0, y + h / 2.0, z + lean], WHITE); };
+        pics.add(w.tv.tex, 1.7, 0.0, 1.0, |m| screen(m, 0.0, 1.4, -2.445, 2.36, 1.33, 0.0, 1.0)); room::orb(&mut mv.glow, [0.0, 1.4, -2.2], 1.6, [0.25, 0.4, 1.0], 0.10);
+        for (i, x) in room::CABS.into_iter().enumerate() { pics.add(w.arc[i].tex, 1.8, 0.0, 1.0, |m| screen(m, x, 1.385, 7.495, 0.68, 0.51, 0.045, -1.0)); }
+        pics.add(w.board.tex, 0.12, 0.0, 1.0, |m| { let (p, bw, bh) = room::BOARD; m.quad([p[0], p[1] - bh / 2.0, p[2] + bw / 2.0], [p[0], p[1] - bh / 2.0, p[2] - bw / 2.0], [p[0], p[1] + bh / 2.0, p[2] - bw / 2.0], [p[0], p[1] + bh / 2.0, p[2] + bw / 2.0], WHITE); });
+        // the lava lamp
+        let s = mv.o.d.len(); let lc = [lava[0].powf(0.45), lava[1].powf(0.45), lava[2].powf(0.45), 1.0];
+        for i in 0..5 { let a = wt * (0.21 + 0.05 * i as f32) + i as f32 * 1.7; let y = 0.86 + 0.13 * a.sin(); let r = 0.028 + 0.012 * (a * 1.3).cos(); mv.o.sphere(2.75 + 0.014 * (a * 0.7).cos(), y, 3.0 + 0.014 * (a * 0.9).sin(), r, r * (1.1 + 0.3 * (a * 2.0).cos()), r, 8, lc); } stamp(&mut mv.o, s, EMIT, 2.4);
+        let s = mv.glass.d.len(); tube(&mut mv.glass, 2.75, 0.69, 3.0, 0.062, 0.043, 0.34, 18, [lc[0], lc[1], lc[2], 0.32], false); stamp(&mut mv.glass, s, EMIT, 1.1); room::orb(&mut mv.glow, [2.75, 0.86, 3.0], 0.5, lava, 0.4);
+        // the stash and the snacks: the one you look at lights up, food glows when the munchies hit
+        let munch = self.trips.body.munch; let hot_bb = self.target.and_then(|i| w.interact[i].bb);
+        for (i, b) in w.billboards.iter().enumerate() {
+            let hot = hot_bb == Some(i); let glowy = b.kind == Kind::Snack && munch > 0.5; let lift = if hot { 0.02 + (t * 6.0).sin() * 0.01 } else { 0.0 };
+            let em = if hot { 1.1 } else if glowy { 0.6 + 0.2 * (t * 4.0).sin() } else { 0.22 }; pics.stand(b.tex, [b.x, b.y + lift, b.z], b.h, b.h, e, WHITE, em); room::blob(&mut mv.glass, b.x, b.y + 0.004, b.z, b.h * 0.42, 0.45);
+        }
+        // fish, kelp, bubbles and hallucinations
+        for s in self.crit.sprites(&Eye { t, eye: e, fwd: f, yaw: self.p.yaw }) { pics.stand(s.tex, [s.x, s.y - s.h / 2.0, s.z], if s.flip { -s.w } else { s.w }, s.h, e, [s.tint[0], s.tint[1], s.tint[2], 1.0], if s.emis { 0.9 } else { 0.3 }); }
+        // the fire
+        let (x, y, z) = (room::FIRE[0], room::FIRE[1], room::FIRE[2]);
+        for i in 0..16 { let k = i as f32; let l = (wt * 1.35 + k * 0.0625).fract(); let a = k * 2.4; let r = 0.17 * (1.0 - l); let p = [x + a.sin() * r + (wt * 3.0 + k * 5.0).sin() * 0.05, y + l * 0.95, z + a.cos() * r + (wt * 2.6 + k * 3.0).cos() * 0.05]; room::orb(&mut mv.glow, p, 0.30 * (1.0 - l * 0.75), [1.0, 0.55 - 0.42 * l, 0.10 * (1.0 - l)], 1.5 * (1.0 - l) * (l * 8.0).min(1.0)); }
+        for i in 0..12 { let k = i as f32; let l = (wt * (0.33 + 0.05 * (k * 1.7).sin()) + k * 0.31).fract(); room::orb(&mut mv.glow, [x + (k * 4.0 + l * 6.0).sin() * 0.35 * (0.3 + l), y + 0.2 + l * 2.8, z + (k * 2.0 + l * 5.0).cos() * 0.3], 0.028, [1.0, 0.45, 0.10], (1.0 - l) * 2.2); } room::orb(&mut mv.glow, [x, y + 0.4, z], 1.7, [1.0, 0.36, 0.08], 0.34);
+        // popcorn in the machine, bubbles in the jukebox, fireflies over the lawn
+        let s = mv.o.d.len(); for i in 0..10 { let k = i as f32; let l = (wt * 0.9 + k * 0.1).fract(); mv.o.sphere(-6.7 + (k * 3.7).sin() * 0.17, 1.12 + 1.2 * l * (1.0 - l), -7.68 + (k * 2.3).cos() * 0.1, 0.019, 0.015, 0.019, 5, hx("#fff3cf")); } stamp(&mut mv.o, s, CLOTH, 0.0);
+        for i in 0..14 { let k = i as f32; let l = (wt * 0.22 + k * 0.071).fract(); room::orb(&mut mv.glow, [-9.0 + if i % 2 == 0 { -0.47 } else { 0.47 }, 0.2 + l * 0.95, 7.38], 0.03, [1.0, 0.8, 0.6], 1.2); }
+        for i in 0..22 { let k = i as f32; let on = (wt * 0.9 + k * 1.9).sin(); if on < 0.2 { continue; } let side = if i % 2 == 0 { 7.6 } else { -7.8 }; room::orb(&mut mv.glow, [side + (wt * 0.13 + k * 2.1).sin() * 2.6, 0.5 + 0.5 * (wt * 0.31 + k).sin().abs() + 0.3, -13.6 + (wt * 0.11 + k * 1.3).cos() * 4.6], 0.05, [0.72, 1.0, 0.25], on * 1.8); }
+        self.fun.draw(mv, pics, parts, e, t, self.mood); self.fun.pals.dog.in_hand(parts, &self.view, t);
+        // pumping speakers and the mirror ball come out for a party
+        if self.mood % 4 == 1 {
+            let (bx, by, bz) = (0.0f32, 3.15f32, 5.0f32); let s = mv.o.d.len(); mv.o.sphere(0.0, 0.0, 0.0, 0.3, 0.3, 0.3, 18, hx("#e4e8f2")); xf(&mut mv.o, s, &room::pose([bx, by, bz], wt * 0.6, 0.0, 0.0)); stamp(&mut mv.o, s, TILE, 0.06); let s = mv.o.d.len(); rod(&mut mv.o, [bx, by + 0.3, bz], [bx, room::RH, bz], 0.012, 5, hx("#888888")); stamp(&mut mv.o, s, METAL, 0.2);
+            for i in 0..56 { let k = i as f32; let a = wt * 0.6 + k * 2.399; let el = (k * 0.618).fract() * 1.35 - 0.2; let (dx, dy, dz) = (a.sin() * el.cos(), -el.sin(), a.cos() * el.cos()); let mut l = 30.0f32; for (o, d, lim) in [(bx, dx, room::RW), (bz, dz, room::RD)] { if d.abs() > 1e-3 { l = l.min((lim * d.signum() - o) / d); } } if dy < -1e-3 { l = l.min(-by / dy); } let c = [[1.0f32, 0.2, 0.7], [0.2, 0.8, 1.0], [0.4, 1.0, 0.3], [1.0, 0.7, 0.2]][i % 4]; room::orb(&mut mv.glow, [bx + dx * l * 0.985, (by + dy * l * 0.985).max(0.03), bz + dz * l * 0.985], 0.10 + l * 0.012, c, 0.8); }
+            for i in 0..5 { let k = i as f32; let a = (wt * (0.8 + 0.1 * k) + k * 1.3).sin(); let b = (wt * 0.6 + k * 2.0).cos(); let c = [[1.0f32, 0.1, 0.6], [0.1, 0.7, 1.0], [0.3, 1.0, 0.2], [1.0, 0.6, 0.1], [0.6, 0.2, 1.0]][i]; cone(&mut mv.beam, [-3.2 + k * 1.6, 3.7, 6.6], [-3.2 + k * 1.6 + a * 3.0, 0.0, 4.4 + b * 2.0], 0.05, 0.75, c, 0.30); }
+        }
     }
 
     // ---------------------------------------------------------------- HUD
@@ -445,8 +499,16 @@ impl Garage {
         }
         // the trip journal takes over the screen: nothing else is written behind or on top of it
         if self.journal && !self.menu && self.black.is_none() { self.draw_journal(c); return; }
+        let (cx, cy) = (W / 2.0, H / 2.0); let busy = self.fun.busy();
+        // what the guests are saying
+        if !matches!(self.fun.act, Act::Beat | Act::Scope | Act::Road | Act::Bricks | Act::Board) && self.black.is_none() {
+            let v = self.view; let k = (v.fov.to_radians() / 2.0).tan(); let (s, q) = v.yaw.sin_cos(); let (ps, pc) = v.pitch.sin_cos();
+            let see = |p: V3| { let d = [p[0] - v.e[0], p[1] - v.e[1], p[2] - v.e[2]]; let f = (d[0] * s - d[2] * q) * pc + d[1] * ps; if f < 0.4 { return None; } let x = d[0] * q + d[2] * s; let y = d[1] * pc - (d[0] * s - d[2] * q) * ps; Some((W / 2.0 + x / f / k * H / 2.0, H / 2.0 - y / f / k * H / 2.0, f)) };
+            self.fun.pals.talk(c, &see);
+        }
+        self.fun.hud(c, self.t);
         // crosshair + target prompt
-        let (cx, cy) = (W / 2.0, H / 2.0);
+        if !busy {
         c.fill_style(if self.target.is_some() { "#ffffff" } else { "rgba(255,255,255,0.55)" }); c.begin_path(); c.arc(cx, cy, if self.target.is_some() { 3.5 } else { 2.2 }, 0.0, TAU); c.fill();
         if let (Some(ti), None) = (self.target, &self.black) {
             let it = &self.world.interact[ti]; let mut verb = if it.verb.is_empty() { "Use" } else { it.verb }; let mut sub = "";
@@ -456,6 +518,8 @@ impl Garage {
             Self::txt(c, &format!("[E]  {} {}", verb, it.label), cx, cy + 46.0, &f(20.0, FD), &col, "center", true);
             if !sub.is_empty() { Self::txt(c, sub, cx, cy + 68.0, &f(13.0, FB), "#c8ccd4", "center", true); }
         } else if self.p.seat.is_some() && !self.menu { Self::txt(c, "Move or press E to get up", cx, H - 30.0, &f(13.0, FB), "rgba(255,255,255,0.6)", "center", true); }
+        if self.fun.pals.dog.hand { fun::hint(c, "CLICK OR E: THROW THE BALL"); }
+        }
         // active substances (top-left)
         let act = self.trips.active();
         let mut y = 26.0;
@@ -475,8 +539,8 @@ impl Garage {
             c.global_alpha(1.0); c.fill_style("#fff"); c.fill_rect(bx + clamp(a.t / tot, 0.0, 1.0) * bw - 1.5, by - 3.0, 3.0, 12.0);
             y += 50.0;
         }
-        // vitals (bottom-left)
-        let b = self.trips.body; let (vx, vy) = (22.0, H - 118.0);
+        // vitals (bottom-left): only while something is going on in there
+        let b = self.trips.body; let (vx, vy) = (22.0, H - 118.0); let show = !busy && (!act.is_empty() || b.hyd < 0.3 || self.trips.risk > 0.05 || b.hr > 110.0); if show {
         c.fill_style("rgba(8,9,14,0.6)"); c.fill_rect(16.0, vy - 22.0, 230.0, 112.0);
         let beat = (-((self.t * b.hr / 60.0) % 1.0) * 9.0).exp();
         Self::txt(c, "♥", vx, vy, &f(18.0 + 5.0 * beat, FB), if b.hr > 150.0 { "#ff3b3b" } else { "#ff7a8a" }, "left", false);
@@ -486,6 +550,8 @@ impl Garage {
         bar(c, "HYDRATION", b.hyd, if b.hyd < 0.25 { "#ff6a3d" } else { "#4db6ff" }, vy + 26.0);
         bar(c, "MUNCHIES", b.munch, "#ffd34d", vy + 46.0);
         bar(c, "BREATHING", 1.0 - self.trips.risk * 0.8, if self.trips.risk > 0.3 { "#ff3b3b" } else { "#39ff6a" }, vy + 66.0);
+        }
+        if !busy {
         // top-right: station + clock
         Self::txt(c, &format!("♪ {}{}", audio::STATIONS[self.station], if self.muted { " (muted)" } else { "" }), W - 22.0, 30.0, &f(13.0, FD), "#ff9fe6", "right", true);
         Self::txt(c, "1 h ≈ 1 min   •   hold TAB for the trip journal", W - 22.0, 50.0, &f(12.0, FB), "#8d93a0", "right", true);
@@ -495,6 +561,7 @@ impl Garage {
             let n = tasks.len().min(1 + (g("focus") * 4.0) as usize);
             Self::txt(c, "TO-DO (urgent)", W - 22.0, 90.0, &f(13.0, FD), "#9fe3ff", "right", true);
             for i in 0..n { Self::txt(c, &format!("{} {}", if i + 1 < n { "☑" } else { "☐" }, tasks[i]), W - 22.0, 112.0 + i as f32 * 20.0, &f(13.0, FB), "#dfe9ff", "right", true); }
+        }
         }
         // inner monologue bubble
         if let (Some(q), None) = (&self.thought, &self.black) {
@@ -508,7 +575,7 @@ impl Garage {
         // toasts
         let nt = self.toasts.len();
         for (i, q) in self.toasts.iter().enumerate() {
-            let a = (q.t * 4.0).min((q.dur - q.t) * 2.0).clamp(0.0, 1.0); let yy = H - (150.0 + (nt - 1 - i) as f32 * 30.0);
+            let a = (q.t * 4.0).min((q.dur - q.t) * 2.0).clamp(0.0, 1.0); let yy = H - (if busy { 104.0 } else { 150.0 } + (nt - 1 - i) as f32 * 30.0);
             c.global_alpha(a); Self::txt(c, &q.msg, cx, yy, &f(16.0, FB), &q.col, "center", true); c.global_alpha(1.0);
         }
         // blackout text
@@ -595,7 +662,7 @@ impl Garage {
     }
     fn enter(&mut self) {
         self.menu = false;
-        if !self.started { self.started = true; self.toast("Welcome to the garage. The stash is on the coffee table, the aquarium bar and the shelf.", "#b8ffcc", 6.0); }
+        if !self.started { self.started = true; self.toast("Welcome to the garage. The stash is on the coffee table, the aquarium bar and the shelf.", "#b8ffcc", 6.0); self.later.push((6.5, "There are 15 things to do in here. The list is on the whiteboard by the pool table.", "#ffd34d", 7.0)); }
     }
     fn draw_menu(&mut self, c: &mut Ctx) {
         c.fill_style("rgba(6,7,12,0.72)"); c.fill_rect(0.0, 0.0, W, H);
@@ -624,7 +691,7 @@ impl Garage {
     }
 
     // ---------------------------------------------------------------- frame. Returns true when you leave.
-    pub fn frame(&mut self, c: &mut Ctx, dt: f32, inp: &Input, muted: bool) -> bool {
+    pub fn frame(&mut self, c: &mut Ctx, dt: f32, inp: &Input, muted: bool, set: &mut Set3D) -> bool {
         if muted != self.muted { if self.frame_n > 0 { self.toast(if muted { "Sound off" } else { "Sound on" }, "#ffffff", 4.0); } self.muted = muted; }
         if self.menu {
             if inp.pressed(A::Up) { self.sel = (self.sel + 5) % 6; audio::sfx("select"); }
@@ -634,28 +701,35 @@ impl Garage {
             else if inp.pressed(A::Back) || inp.pressed(A::Pause) { if self.started { self.menu = false; } else { self.exit = true; } }
             self.journal = false;
         } else {
-            if inp.pressed(A::Back) || inp.pressed(A::Pause) { self.menu = true; self.sel = 0; }
-            else {
-                if inp.pressed(A::Stash) || inp.pressed(A::Confirm) || inp.mouse_click { if self.journal { self.j_page += 1; } else { self.use_it(); } }
-                if inp.keys.contains(&KeyCode::KeyR) { self.sober(); }
-                if inp.keys.contains(&KeyCode::KeyV) { self.cycle_vis(); let v = (self.set.vis * 100.0).round(); self.toast(format!("Visual intensity {v}%"), "#ffffff", 4.0); }
-                let k = 0.0022 * self.set.sens;
-                self.p.t_yaw += inp.mouse.0 * k + inp.pad_look.0 * dt * 2.6 * self.set.sens;
-                self.p.t_pitch = clamp(self.p.t_pitch - inp.mouse.1 * k - inp.pad_look.1 * dt * 2.0 * self.set.sens, -1.45, 1.45);
+            let k = 0.0022 * self.set.sens; let ax = |neg: A, pos: A| (inp.down(pos) as i32 - inp.down(neg) as i32) as f32; let tap = |neg: A, pos: A| inp.pressed(pos) as i32 - inp.pressed(neg) as i32;
+            let click = inp.pressed(A::Stash) || inp.pressed(A::Confirm) || inp.mouse_click; let look = (inp.mouse.0 * k + inp.pad_look.0 * dt * 2.6 * self.set.sens, inp.mouse.1 * k + inp.pad_look.1 * dt * 2.0 * self.set.sens);
+            if inp.keys.contains(&KeyCode::KeyR) && !self.fun.busy() { self.sober(); }
+            if inp.keys.contains(&KeyCode::KeyV) { self.cycle_vis(); let v = (self.set.vis * 100.0).round(); self.toast(format!("Visual intensity {v}%"), "#ffffff", 4.0); }
+            self.pad = Pad::default();
+            if self.fun.busy() {
+                if inp.pressed(A::Back) || inp.pressed(A::Pause) || inp.keys.contains(&KeyCode::KeyQ) { self.quit_act(); }
+                else { self.pad = Pad { look, mv: (clamp(ax(A::Left, A::Right) + inp.pad_move.0, -1.0, 1.0), clamp(ax(A::Down, A::Up) + inp.pad_move.1, -1.0, 1.0)), click, held: click || inp.mouse_held || inp.down(A::Stash) || inp.down(A::Confirm), brake: inp.down(A::Block), step: (tap(A::Left, A::Right), tap(A::Down, A::Up)), keys: inp.keys.clone() }; }
             }
-            self.journal = inp.down(A::Moves) || self.pin_journal;
+            else if inp.pressed(A::Back) || inp.pressed(A::Pause) { self.menu = true; self.sel = 0; }
+            else {
+                if click { if self.journal { self.j_page += 1; } else if self.fun.pals.dog.hand && !self.target.is_some_and(|i| self.world.interact[i].kind != Kind::Act || self.world.interact[i].act != "dog") { let y = self.you(); self.fun.pals.dog.throw(&y); self.cool = 0.4; } else { self.use_it(); } }
+                self.p.t_yaw += look.0; self.p.t_pitch = clamp(self.p.t_pitch - look.1, -1.45, 1.45);
+            }
+            self.journal = (inp.down(A::Moves) && !self.fun.busy()) || self.pin_journal;
             if !self.journal { self.j_page = 0; }
         }
         if self.exit { self.exit = false; self.leave(); return true; }
         let ax = |neg: A, pos: A| (inp.down(pos) as i32 - inp.down(neg) as i32) as f32;
-        let mv = if self.menu { (0.0, 0.0) } else { (clamp(ax(A::Left, A::Right) + inp.pad_move.0, -1.0, 1.0), clamp(ax(A::Down, A::Up) + inp.pad_move.1, -1.0, 1.0)) };
+        let mv = if self.menu || self.fun.busy() { (0.0, 0.0) } else { (clamp(ax(A::Left, A::Right) + inp.pad_move.0, -1.0, 1.0), clamp(ax(A::Down, A::Up) + inp.pad_move.1, -1.0, 1.0)) };
         // paused while the menu is open (after you've started); before that the room just sits there
         let ch = if !self.menu { self.update(dt, mv, inp.down(A::Block)) } else if !self.started { self.update(0.0, (0.0, 0.0), false) } else { self.ch };
         // DXM: vision drops frames like a flipbook (the last picture just stays on screen)
         self.frame_n += 1;
         let stut = (clamp(ch.g("stutter") * self.set.vis, 0.0, 1.2) * 5.0).round() as u32;
-        if stut < 1 || self.frame_n % (stut + 1) == 0 || self.bufs.is_none() { self.render(c, &ch); }
+        if stut < 1 || self.frame_n % (stut + 1) == 0 || self.bufs.is_none() { self.render(c, &ch, set); }
         if let Some(b) = &self.bufs { let img = b[self.shown].img; c.draw_image_wh(img, 0.0, 0.0, W, H); }
+        // glow, film grain and colour over the whole picture
+        let fin = Finish { t: self.t, vig: 0.12, bloom: 0.75, ..Default::default() }; if let Some(img) = set.finish(c, &fin) { c.draw_image_wh(img, 0.0, 0.0, W, H); }
         self.draw_hud(c, &ch);
         if self.menu { self.draw_menu(c); }
         false
@@ -673,7 +747,12 @@ impl Garage {
                 "use" => if let Some(id) = p.get(1) {
                     if let Some(i) = self.world.interact.iter().position(|it| it.id == *id || (it.id.is_empty() && it.label.contains(*id))) { self.target = Some(i); self.cool = 0.0; self.use_it(); }
                 },
-                "step" => { let steps = (n(1) * 60.0).round() as i32; for _ in 0..steps { self.update(1.0 / 60.0, (0.0, 0.0), false); } }
+                "step" => { let steps = (n(1) * 60.0).round() as i32; for _ in 0..steps { self.update(1.0 / 60.0, (0.0, 0.0), false); let y = self.you(); self.fun.cam(y, self.t); } }
+                "do" => if let Some(a) = p.get(1) { if let Some(i) = self.world.interact.iter().position(|it| it.act == *a) { self.target = Some(i); self.cool = 0.0; self.use_it(); } },
+                "lights" => self.mood = n(1) as usize % 4, "tv" => self.tv = n(1) as usize % 4, "door" => { self.door = n(1); self.door_to = n(1); }
+                // hold <seconds> [side forward lookx looky]: press and hold with the stick over, then let go
+                "hold" | "go" => { let held = p[0] == "hold"; for i in 0..(n(1) * 60.0).round() as i32 { self.armed = true; self.pad = Pad { held, click: held && i == 0, mv: (n(2), n(3)), look: (n(4) / 60.0, n(5) / 60.0), ..Default::default() }; self.update(1.0 / 60.0, (0.0, 0.0), false); let y = self.you(); self.fun.cam(y, self.t); } self.pad = Pad::default(); self.update(1.0 / 60.0, (0.0, 0.0), false); }
+                "win" => { let k = n(1) as u32; self.fun.book.done = (1 << k.min(15)) - 1; self.fun.book.lighters = (1 << k.min(10)) - 1; }
                 "journal" => { self.pin_journal = true; self.j_page = n(1) as usize; } // "journal 1" opens the second page
                 "sit" => if let Some(s) = self.world.interact.iter().filter_map(|i| i.seat).nth(n(1) as usize) { self.sit(s); },
                 _ => {}
@@ -683,7 +762,7 @@ impl Garage {
     /// Alt-tabbed away: open the menu so nothing happens behind your back.
     pub fn pause(&mut self) { if self.started { self.menu = true; self.sel = 0; } }
     pub fn free(&mut self, c: &mut Ctx) {
-        self.free_targets(c); self.crit.free(c); let gl = self.gl.clone(); self.world.free(&gl, c);
-        unsafe { gl.delete_vertex_array(self.vao); gl.delete_program(self.scene.p); gl.delete_program(self.post.p); }
+        self.free_targets(c); self.crit.free(c); let gl = self.gl.clone(); self.world.free(c);
+        unsafe { gl.delete_vertex_array(self.vao); gl.delete_program(self.post.p); }
     }
 }

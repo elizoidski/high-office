@@ -9,24 +9,25 @@ float hash(vec2 p){ vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.
 pub const SET_VS: &str = "#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec4 aCol; layout(location=3) in vec2 aUv;
-uniform mat4 uVP; uniform vec4 uWave; uniform float uTime;
+uniform mat4 uVP; uniform vec4 uWave; uniform float uTime; uniform vec3 uR, uU; uniform mat4 uModel;
 out vec3 vW; out vec3 vN; out vec4 vC; out vec2 vUv;
 void main(){
-  vec3 p = aPos; vec3 n = aNrm;
+  vec3 p = (uModel * vec4(aPos, 1.0)).xyz; vec3 n = mat3(uModel) * aNrm;
   if (uWave.x > 0.0) { // cloth (flags): hangs from its top edge or its left edge and ripples
     float k = aCol.a; float a = uTime * uWave.y - (uWave.w > 0.5 ? p.x : p.x * 0.6 + p.y) * uWave.z; // how loose the cloth is here rides in the colour's alpha
     p.z += sin(a) * uWave.x * k; n = normalize(vec3(cos(a) * uWave.x * uWave.z * k * 1.6, 0.0, 1.0));
   }
+  if (aNrm.z > 1.5) p += uR * (aUv.x * 2.0 - 1.0) * aNrm.x + uU * (aUv.y * 2.0 - 1.0) * aNrm.y; // a glow that always faces the camera: placed by its middle, sized by its normal
   vW = p; vN = n; vC = vec4(aCol.rgb, uWave.x > 0.0 ? 1.0 : aCol.a); vUv = aUv; gl_Position = uVP * vec4(p, 1.0);
 }";
 /// Every solid thing on a stage. For untextured geometry the uv holds (material, parameter).
 pub const SET_FS: &str = "
 in vec3 vW; in vec3 vN; in vec4 vC; in vec2 vUv; out vec4 o;
 uniform sampler2D uTex; uniform sampler2D uNoise; uniform sampler2D uRefl; uniform sampler2D uActors; uniform highp sampler2DShadow uShadow;
-uniform float uTexOn, uCut, uTime, uBeat, uAlpha, uFloor, uWet, uReflK, uEmisK, uClip, uShadowK;
+uniform float uTexOn, uCut, uTime, uBeat, uAlpha, uFloor, uWet, uReflK, uEmisK, uClip, uShadowK, uDrift;
 uniform vec3 uCam, uAmbS, uAmbG, uFog, uSunD, uSunC; uniform vec2 uFogD; uniform vec2 uRes;
 uniform vec4 uLP[14]; uniform vec4 uLC[14]; uniform int uLN;
-uniform mat4 uShadowM; uniform vec3 uActX, uActY; uniform vec4 uKeys[3];
+uniform mat4 uShadowM; uniform vec3 uActX, uActY; uniform vec4 uKeys[3]; uniform vec4 uOut, uDoor;
 float M;
 vec4 nz(vec2 p){ return texture(uNoise, p); }
 float bands(float x, float w){ float f = fract(x); return smoothstep(0.0, w, f) * smoothstep(0.0, w, 1.0 - f); }
@@ -51,9 +52,10 @@ void main(){
   vec4 base = vC; float rough = 0.7, metal = 0.0, sheen = 0.0; vec3 emis = vec3(0.0); float wrap = 0.0;
   vec3 an = abs(N); vec2 q; vec3 T, B;
   if (an.y > 0.7) { q = vW.xz; T = vec3(1,0,0); B = vec3(0,0,1); } else if (an.x > 0.7) { q = vW.zy; T = vec3(0,0,1); B = vec3(0,1,0); } else { q = vW.xy; T = vec3(1,0,0); B = vec3(0,1,0); }
+  if (uDrift > 0.0) q += uDrift * 0.09 * vec2(sin(q.y * 2.3 + uTime * 0.7) + 0.5 * sin(q.y * 5.1 - uTime * 1.1), cos(q.x * 2.0 + uTime * 0.6) + 0.5 * sin(q.x * 4.7 + uTime)); // the walls are breathing
   vec2 bump = vec2(0.0); float lod = clamp(dist * 0.02, 0.0, 1.0);
   if (uTexOn > 0.5) {
-    vec4 tx = texture(uTex, vUv); if (tx.a < uCut) discard; tx.rgb /= max(tx.a, 0.01); base = vec4(tx.rgb * vC.rgb, uCut > 0.0 ? 1.0 : tx.a);
+    vec4 tx = texture(uTex, vUv + uDrift * 0.004 * vec2(sin(vUv.y * 40.0 + uTime), cos(vUv.x * 40.0 + uTime * 0.8))); if (tx.a < uCut) discard; tx.rgb /= max(tx.a, 0.01); base = vec4(tx.rgb * vC.rgb, uCut > 0.0 ? 1.0 : tx.a);
     base.rgb = pow(max(base.rgb, 0.0), vec3(2.2)); emis = base.rgb * uEmisK; rough = 0.6; M = 0.0; if (uEmisK > 0.0) base.rgb *= 0.25; wrap = uCut > 0.0 ? 0.5 : 0.0;
   } else {
     base.rgb = pow(base.rgb, vec3(2.2)); M = floor(vUv.x + 0.5); float par = vUv.y;
@@ -81,7 +83,7 @@ void main(){
       vec4 d = nz(q * 0.05); float r = sin((q.y * 5.0 + d.r * 14.0 + q.x * 0.7)); base.rgb *= 0.8 + 0.25 * n1.r + 0.05 * r; bump = (n2.gb - 0.5) * 0.45 + vec2(0.1, 0.55) * cos(q.y * 5.0 + d.r * 14.0 + q.x * 0.7) * 0.35 * (1.0 - lod); rough = 0.95; wrap = 0.25;
       emis += vec3(1.0, 0.85, 0.6) * pow(nz(q * 7.0).a, 26.0) * 0.5 * (1.0 - lod);
     }
-    else if (M < 8.5) { emis = base.rgb * par; base.rgb *= 0.1; }
+    else if (M < 8.5) { emis = base.rgb * (par > 99.0 ? (par - 100.0) * uKeys[0].w : par); base.rgb *= 0.1; }
     else if (M < 9.5) { // a tower block at night: par seeds which windows are lit
       vec2 c = an.x > 0.7 ? vec2(vW.z, vW.y) : vW.xy; vec2 sz = vec2(0.34, 0.46) * (1.0 + 0.5 * hash(vec2(par, 3.0))); vec2 id = floor(c / sz), f = fract(c / sz); float inw = step(0.2, f.x) * step(f.x, 0.84) * step(0.22, f.y) * step(f.y, 0.78);
       float h = hash(id + par * 13.7), h2 = hash(id * 1.7 + par); float lit = step(0.62, h) * inw * step(an.y, 0.7); vec3 wc = mix(vec3(1.0, 0.62, 0.25), vec3(0.55, 0.75, 1.0), step(0.72, h2)); wc = mix(wc, vec3(0.9, 0.3, 0.9), step(0.96, h2));
@@ -101,19 +103,40 @@ void main(){
     else if (M < 14.5) { base.rgb *= 0.94 + 0.12 * n1.r; rough = 0.14 + par * 0.3; sheen = 0.1; } // gloss paint, plastic
     else if (M < 15.5) { float fl = par > 0.0 ? 1.0 - 0.75 * step(0.93, nz(vec2(uTime * 0.21, par)).a) : 1.0; emis = base.rgb * 3.4 * fl; base.rgb *= 0.2; } // neon tube, par > 0 flickers
     else if (M < 16.5) { vec4 v = nz(q * 0.2 + nz(q * 0.13).rg * 0.35); float vein = smoothstep(0.06, 0.0, abs(v.r - 0.5)); base.rgb *= 0.85 + 0.2 * v.r; base.rgb = mix(base.rgb, base.rgb * vec3(0.45, 0.42, 0.45), vein * 0.7); rough = 0.13; } // marble
+    else if (M < 17.5) { // epoxy garage floor: coloured flakes under a clear coat
+      vec2 c = q * 42.0; vec2 id = floor(c); float h = hash(id); float fl = step(0.8, h) * smoothstep(0.5, 0.2, length(fract(c) - 0.5)); vec3 fc = h > 0.95 ? vec3(0.9) : h > 0.9 ? vec3(0.05, 0.05, 0.06) : h > 0.85 ? vec3(0.12, 0.25, 0.5) : vec3(0.45);
+      base.rgb *= 0.8 + 0.35 * n1.r; base.rgb = mix(base.rgb, fc, fl * 0.7 * (1.0 - smoothstep(3.0, 11.0, dist))); base.rgb *= 1.0 - 0.35 * smoothstep(0.58, 0.8, nz(q * 0.09 + 0.6).r); rough = 0.17 + 0.16 * n2.r; bump = (n1.gb - 0.5) * 0.05;
+    }
+    else if (M < 18.5) { // painted block wall: par = height of the darker paint below
+      vec2 c = vec2(q.x / 0.42, q.y / 0.21); c.x += 0.5 * floor(mod(c.y, 2.0)); vec2 id = floor(c), f = fract(c); float gr = smoothstep(0.0, 0.05, f.x) * smoothstep(0.0, 0.05, 1.0 - f.x) * smoothstep(0.0, 0.1, f.y) * smoothstep(0.0, 0.1, 1.0 - f.y);
+      base.rgb *= (0.86 + 0.2 * hash(id)) * (0.8 + 0.35 * n1.r); if (q.y < par) base.rgb *= vec3(0.30, 0.34, 0.42); base.rgb = mix(base.rgb * 0.55, base.rgb, gr); if (par > 0.0) base.rgb = mix(base.rgb, vec3(0.75, 0.32, 0.06), step(abs(q.y - par), 0.035));
+      vec2 e = vec2(smoothstep(0.06, 0.0, f.x) - smoothstep(0.94, 1.0, f.x), smoothstep(0.1, 0.0, f.y) - smoothstep(0.9, 1.0, f.y)); bump = (n2.gb - 0.5) * 0.4 - e * 0.45; rough = 0.62 + 0.2 * n2.r;
+    }
+    else if (M < 19.5) { // car paint: metal flakes under clear coat
+      float s = nz(q * 9.0).a; base.rgb *= 0.75 + 0.25 * n1.r; base.rgb += base.rgb * pow(s, 10.0) * 1.2 * (1.0 - lod); rough = 0.1 + par * 0.4; metal = 0.35;
+    }
+    else if (M < 20.5) { // grass
+      vec4 g = nz(q * 1.3), h = nz(q * vec2(5.0, 1.7)); base.rgb *= 0.35 + 0.8 * g.r * h.r + 0.45 * h.r; bump = (h.gb - 0.5) * 1.4; rough = 0.95; wrap = 0.4;
+    }
+    else if (M < 21.5) { // dance floor: lit squares, par picks the show (0 = asleep)
+      vec2 c = q / 0.5; vec2 id = floor(c), f = abs(fract(c) - 0.5); float edge = smoothstep(0.48, 0.44, max(f.x, f.y)); float n = hash(id + floor(uTime * 2.1) * par); vec3 cc = 0.5 + 0.5 * cos(vec3(0.0, 2.1, 4.2) + n * 6.28 + uTime * 0.4 + (id.x + id.y) * 0.5);
+      emis = mix(vec3(0.02, 0.03, 0.05), cc * cc * (0.25 + 1.1 * step(0.35, n) * (0.4 + 0.9 * uBeat)), par) * edge * (1.0 - 0.5 * dot(f, f) * 4.0); base.rgb *= 0.12; rough = 0.12;
+    }
   }
   N = normalize(N - bump.x * T - bump.y * B);
   float refl = 0.0, wet = 0.0;
   if (uFloor > 0.5) { float pud = smoothstep(0.5, 0.62, nz(vW.xz * 0.045 + 0.2).r * 0.7 + nz(vW.xz * 0.16).r * 0.3) ; wet = mix(uWet, 1.0, pud * step(0.01, uWet) * 0.9); rough = mix(rough, 0.05, wet * 0.8); base.rgb *= 1.0 - 0.45 * wet; }
   float nv = max(dot(N, V), 0.02); vec3 F0 = mix(vec3(0.04), base.rgb, metal);
   vec3 dif = base.rgb * (1.0 - metal);
-  vec3 L = mix(uAmbG, uAmbS, N.y * 0.5 + 0.5); vec3 col = dif * L + F0 * L * 0.8;
+  float inside = uDoor.w > 0.5 ? smoothstep(uOut.w - 0.6, uOut.w + 0.6, vW.z) : 1.0;
+  vec3 L = mix(uOut.rgb * (0.7 + 0.3 * N.y), mix(uAmbG, uAmbS, N.y * 0.5 + 0.5), inside); vec3 col = dif * L + F0 * L * 0.8;
   float a = max(rough * rough, 0.02); float sh = 2.0 / (a * a) - 1.5; float sn = (sh + 8.0) / 25.0;
   for (int i = 0; i < 14; i++) {
     if (i >= uLN) break;
     vec3 d = uLP[i].xyz - vW; float ds = length(d); if (ds > uLP[i].w) continue; vec3 l = d / max(ds, 1e-3);
     float at = 1.0 - ds / uLP[i].w; at = at * at / (1.0 + ds * ds * 0.06);
     float nl = (dot(N, l) + wrap) / (1.0 + wrap); if (nl <= 0.0) continue;
+    if (uDoor.w > 0.5) { float a = (uOut.w - vW.z) / (uLP[i].z - vW.z); if (a > 0.0 && a < 1.0) { vec2 h = mix(vW.xy, uLP[i].xy, a); at *= smoothstep(-0.12, 0.12, h.x - uDoor.x) * smoothstep(-0.12, 0.12, uDoor.y - h.x) * smoothstep(-0.12, 0.12, uDoor.z - h.y); if (at <= 0.0) continue; } } // through the open garage door only
     if (uFloor > 0.5 && ds < 16.0) at *= actorShadow(vW, uLP[i].xyz, 0.7);
     float sp = min(pow(max(dot(N, normalize(l + V)), 0.0), min(sh, 900.0)) * sn, 24.0);
     col += uLC[i].rgb * uLC[i].a * at * nl * (dif + F0 * sp + sheen * base.rgb * pow(1.0 - nv, 3.0));
@@ -121,11 +144,11 @@ void main(){
   float nl = (dot(N, uSunD) + wrap) / (1.0 + wrap);
   if (nl > 0.0 && dot(uSunC, uSunC) > 0.0) {
     float s = sunShadow(vW, normalize(vN)); if (uFloor > 0.5) s *= actorShadow(vW, vW + uSunD * 60.0, 0.5);
-    float sp = min(pow(max(dot(N, normalize(uSunD + V)), 0.0), min(sh, 900.0)) * sn, 24.0); col += uSunC * nl * s * (dif + F0 * sp);
+    float sp = min(pow(max(dot(N, normalize(uSunD + V)), 0.0), min(sh, 900.0)) * sn, 24.0); col += uSunC * mix(0.22, 1.0, inside) * nl * s * (dif + F0 * sp);
   }
   float fr = pow(1.0 - nv, 5.0);
   if (uFloor > 0.5 && uReflK > 0.0) {
-    vec2 uv = gl_FragCoord.xy / uRes; float r = mix(rough, 0.05, wet); uv += (N.xz) * vec2(0.06, 0.1) * (0.35 + r) ;
+    vec2 uv = gl_FragCoord.xy / uRes; float r = mix(rough, 0.05, wet); if (M > 16.5) wet = max(wet, M > 20.5 ? 0.5 : 0.42); uv += (N.xz) * vec2(0.06, 0.1) * (0.35 + r) ;
     vec3 rf = dec(textureLod(uRefl, vec2(uv.x, uv.y), r * 6.0).rgb); float k = uReflK * mix(0.12, 0.85, wet) * (0.35 + 0.65 * (fr + 0.25)); col = col * (1.0 - k * 0.5) + rf * k;
   } else if (rough < 0.35 || M == 13.0) { // cheap surroundings for shiny things: the ambient sky colour with a bright band at the horizon
     vec3 R = reflect(-V, N); float up = R.y; vec3 e = mix(uAmbS * 2.2 + uFog * 0.8, uAmbS * 1.2, clamp(up * 1.4, 0.0, 1.0)); e = mix(uAmbG, e, smoothstep(-0.2, 0.15, up)); if (M == 13.0) { e = mix(uKeys[0].rgb, uKeys[2].yzw, clamp(up * 2.2, 0.0, 1.0)); fr = max(fr, 0.02); }
@@ -148,9 +171,9 @@ void main(){
 }";
 pub const SKY_FS: &str = "
 in vec2 vUv; out vec4 o; uniform sampler2D uNoise; uniform vec4 uRay; uniform float uTime; uniform vec3 uTop, uMid, uLow, uSunD, uSunC; uniform vec4 uSkyP; // stars, clouds, sun size, moon
-uniform float uFlip; uniform vec2 uRoll;
+uniform float uFlip; uniform vec2 uRoll; uniform mat3 uLook;
 void main(){
-  vec2 n = vUv * 2.0 - 1.0; n = vec2(uRoll.y * n.x - uRoll.x * 0.5625 * n.y, uRoll.x * 1.7778 * n.x + uRoll.y * n.y); vec3 d = normalize(vec3((n.x) / uRay.x, (n.y - uRay.w) / uRay.y, -1.0)); if (uFlip > 0.5) d.y = -d.y; d.x += uRay.z * 0.02; d = normalize(d); float y = d.y;
+  vec2 n = vUv * 2.0 - 1.0; n = vec2(uRoll.y * n.x - uRoll.x * 0.5625 * n.y, uRoll.x * 1.7778 * n.x + uRoll.y * n.y); vec3 d = normalize(vec3((n.x) / uRay.x, (n.y - uRay.w) / uRay.y, -1.0)); d = uLook * d; if (uFlip > 0.5) d.y = -d.y; d.x += uRay.z * 0.02; d = normalize(d); float y = d.y;
   vec3 c = mix(uLow, uMid, smoothstep(0.0, 0.16, y)); c = mix(c, uTop, smoothstep(0.1, 0.55, y));
   float sd = dot(d, normalize(uSunD)); vec3 glow = uSunC * (pow(max(sd, 0.0), 18.0) * 0.08 + pow(max(sd, 0.0), 260.0) * 0.30);
   vec2 cp = d.xz / max(y + 0.10, 0.03); vec2 mv = vec2(uTime * 0.004, 0.0);
@@ -164,7 +187,7 @@ void main(){
 /// Snow, dust, embers, confetti: quads placed from their number alone.
 pub const PART_VS: &str = "#version 300 es
 precision highp float;
-uniform mat4 uVP; uniform float uTime; uniform vec4 uBox; uniform vec4 uPart; // kind, speed, size, beat ; uBox = x range, height, z near/far
+uniform mat4 uVP; uniform float uTime; uniform vec3 uR, uU; uniform vec4 uBox; uniform vec4 uPart; // kind, speed, size, beat ; uBox = x range, height, z near/far
 out vec2 vUv; out vec4 vC;
 float h(float n){ return fract(sin(n * 127.1 + 11.7) * 43758.5453); }
 void main(){
@@ -175,7 +198,7 @@ void main(){
   else if (uPart.x < 1.5) { p.y = life * 5.5; p.x += sin(life * 9.0 + i) * 0.35 * life; vC = vec4(1.0, 0.45, 0.12, al * 1.3); s *= 1.0 - life * 0.5; } // embers
   else if (uPart.x < 2.5) { p.y = 7.0 - life * 7.4; p.x += life * 1.4; vC = vec4(0.95, 0.97, 1.0, 0.7 * al); } // snow
   else { p.y = 7.0 - life * 7.4; float r = uTime * (3.0 + a * 5.0) + i; q.x *= cos(r); q = mat2(cos(a * 6.0), sin(a * 6.0), -sin(a * 6.0), cos(a * 6.0)) * q; vC = vec4(0.5 + 0.5 * cos(vec3(0.0, 2.1, 4.2) + a * 6.28), 0.9 * al); vUv *= 0.2; } // confetti
-  gl_Position = uVP * vec4(p + vec3(q * s, 0.0), 1.0);
+  gl_Position = uVP * vec4(p + (uR * q.x + uU * q.y) * s, 1.0);
 }";
 pub const PART_FS: &str = "
 in vec2 vUv; in vec4 vC; out vec4 o; void main(){ float a = max(1.0 - dot(vUv, vUv), 0.0); o = vec4(vC.rgb * vC.a * a * a * 0.6, 0.0); }";
@@ -184,7 +207,7 @@ pub const AO_FS: &str = "
 in vec2 vUv; out vec4 o; uniform sampler2D uDepth; uniform vec4 uProj; uniform vec2 uPx; // near, far, fx, fy
 float ld(vec2 uv){ float z = texture(uDepth, uv).r * 2.0 - 1.0; return 2.0 * uProj.x * uProj.y / (uProj.y + uProj.x - z * (uProj.y - uProj.x)); }
 void main(){
-  float d = ld(vUv); if (d > 60.0) { o = vec4(1.0); return; } float r0 = 0.42 * uProj.w / d * 0.5; float rot = hash(gl_FragCoord.xy) * 6.283; float s = 0.0; float dx = ld(vUv + vec2(uPx.x, 0.0)) - ld(vUv - vec2(uPx.x, 0.0)), dy = ld(vUv + vec2(0.0, uPx.y)) - ld(vUv - vec2(0.0, uPx.y)); vec2 g = clamp(vec2(dx, dy) * 0.5, -0.4, 0.4) / uPx;
+  float d = ld(vUv); if (d > 60.0) { o = vec4(1.0); return; } float r0 = min(0.42 * uProj.w / d * 0.5, 0.22); float rot = hash(gl_FragCoord.xy) * 6.283; float s = 0.0; float dx = ld(vUv + vec2(uPx.x, 0.0)) - ld(vUv - vec2(uPx.x, 0.0)), dy = ld(vUv + vec2(0.0, uPx.y)) - ld(vUv - vec2(0.0, uPx.y)); vec2 g = clamp(vec2(dx, dy) * 0.5, -0.4, 0.4) / uPx;
   for (int i = 0; i < 10; i++) { float a = rot + float(i) * 2.4; float r = r0 * sqrt((float(i) + 0.5) / 10.0); vec2 of = vec2(cos(a) * uProj.z / uProj.w, sin(a)) * r; float e = d + dot(of, g) - ld(vUv + of); s += clamp(e * 4.0 - 0.06, 0.0, 1.0) * smoothstep(1.4, 0.3, e); }
   o = vec4(vec3(1.0 - s / 10.0 * 0.95), 1.0);
 }";

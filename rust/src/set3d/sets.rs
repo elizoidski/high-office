@@ -10,15 +10,16 @@ use crate::roster::{self, DrawOpts};
 
 pub const ATLAS: u32 = 2048;
 // materials (see SET_FS)
-const PLAIN: f32 = 0.0; const CONCRETE: f32 = 1.0; const WOOD: f32 = 2.0; const METAL: f32 = 3.0; const TILE: f32 = 4.0; const CLOTH: f32 = 5.0; const ROCK: f32 = 6.0; const SAND: f32 = 7.0;
-const EMIT: f32 = 8.0; const TOWER: f32 = 9.0; const LEAF: f32 = 10.0; const LED: f32 = 11.0; const DARKGLASS: f32 = 12.0; const WATER: f32 = 13.0; const GLOSS: f32 = 14.0; const NEON: f32 = 15.0; const MARBLE: f32 = 16.0;
+pub(crate) const PLAIN: f32 = 0.0; pub(crate) const CONCRETE: f32 = 1.0; pub(crate) const WOOD: f32 = 2.0; pub(crate) const METAL: f32 = 3.0; pub(crate) const TILE: f32 = 4.0; pub(crate) const CLOTH: f32 = 5.0; pub(crate) const ROCK: f32 = 6.0; pub(crate) const SAND: f32 = 7.0;
+pub(crate) const EMIT: f32 = 8.0; pub(crate) const TOWER: f32 = 9.0; pub(crate) const LEAF: f32 = 10.0; pub(crate) const LED: f32 = 11.0; pub(crate) const DARKGLASS: f32 = 12.0; pub(crate) const WATER: f32 = 13.0; pub(crate) const GLOSS: f32 = 14.0; pub(crate) const NEON: f32 = 15.0; pub(crate) const MARBLE: f32 = 16.0;
+pub(crate) const EPOXY: f32 = 17.0; pub(crate) const BLOCK: f32 = 18.0; pub(crate) const PAINT: f32 = 19.0; pub(crate) const GRASS: f32 = 20.0; pub(crate) const DANCE: f32 = 21.0;
 
 // ================================================================ builder helpers
-fn c3(h: &str) -> V3 { let c = hx(h); [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2)] }
+pub(crate) fn c3(h: &str) -> V3 { let c = hx(h); [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2)] }
 /// Mark everything added since `from` with a material.
-fn stamp(m: &mut MB, from: usize, mat: f32, par: f32) { let mut i = from; while i < m.d.len() { m.d[i + 10] = mat; m.d[i + 11] = par; i += 12; } }
+pub(crate) fn stamp(m: &mut MB, from: usize, mat: f32, par: f32) { let mut i = from; while i < m.d.len() { m.d[i + 10] = mat; m.d[i + 11] = par; i += 12; } }
 /// Move, turn or scale everything added since `from`.
-fn xf(m: &mut MB, from: usize, t: &M4) {
+pub(crate) fn xf(m: &mut MB, from: usize, t: &M4) {
     let mut i = from;
     while i < m.d.len() {
         let (p, n) = ([m.d[i], m.d[i + 1], m.d[i + 2]], [m.d[i + 3], m.d[i + 4], m.d[i + 5]]);
@@ -26,14 +27,14 @@ fn xf(m: &mut MB, from: usize, t: &M4) {
         i += 12;
     }
 }
-fn at(x: f32, y: f32, z: f32) -> M4 { let mut m = crate::garage::engine::ident(); m[12] = x; m[13] = y; m[14] = z; m }
-fn rx(a: f32) -> M4 { let (s, c) = a.sin_cos(); [1.0, 0.0, 0.0, 0.0, 0.0, c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0] }
-fn ry(a: f32) -> M4 { let (s, c) = a.sin_cos(); [c, 0.0, -s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0] }
-fn rz(a: f32) -> M4 { let (s, c) = a.sin_cos(); [c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
-fn t2(a: &M4, b: &M4) -> M4 { mul(a, b) }
+pub(crate) fn at(x: f32, y: f32, z: f32) -> M4 { let mut m = crate::garage::engine::ident(); m[12] = x; m[13] = y; m[14] = z; m }
+pub(crate) fn rx(a: f32) -> M4 { let (s, c) = a.sin_cos(); [1.0, 0.0, 0.0, 0.0, 0.0, c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0] }
+pub(crate) fn ry(a: f32) -> M4 { let (s, c) = a.sin_cos(); [c, 0.0, -s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0] }
+pub(crate) fn rz(a: f32) -> M4 { let (s, c) = a.sin_cos(); [c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+pub(crate) fn t2(a: &M4, b: &M4) -> M4 { mul(a, b) }
 
 /// A smooth round post from `y0` up, radius r0 at the foot and r1 at the top.
-fn tube(m: &mut MB, x: f32, y0: f32, z: f32, r0: f32, r1: f32, h: f32, n: usize, col: [f32; 4], cap: bool) {
+pub(crate) fn tube(m: &mut MB, x: f32, y0: f32, z: f32, r0: f32, r1: f32, h: f32, n: usize, col: [f32; 4], cap: bool) {
     let ny = if h.abs() > 1e-4 { (r0 - r1) / h } else { 0.0 }; let nl = (1.0 + ny * ny).sqrt();
     for i in 0..n {
         let (a, b) = (i as f32 / n as f32 * TAU, (i + 1) as f32 / n as f32 * TAU);
@@ -44,14 +45,14 @@ fn tube(m: &mut MB, x: f32, y0: f32, z: f32, r0: f32, r1: f32, h: f32, n: usize,
     }
 }
 /// A round bar from one point to another.
-fn rod(m: &mut MB, a: V3, b: V3, r: f32, n: usize, col: [f32; 4]) {
+pub(crate) fn rod(m: &mut MB, a: V3, b: V3, r: f32, n: usize, col: [f32; 4]) {
     let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]; let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-4); let s = m.d.len();
     tube(m, 0.0, 0.0, 0.0, r, r, l, n, col, true);
     let (dx, dy, dz) = (d[0] / l, d[1] / l, d[2] / l); let ay = dx.atan2(dz); let ax = dy.clamp(-1.0, 1.0).acos();
     xf(m, s, &t2(&at(a[0], a[1], a[2]), &t2(&ry(ay), &rx(ax))));
 }
 /// A box with its edges cut off, so it catches the light.
-fn bevel(m: &mut MB, x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32, e: f32, col: [f32; 4]) {
+pub(crate) fn bevel(m: &mut MB, x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32, e: f32, col: [f32; 4]) {
     let (a, b, c, d) = ((x0, x0 + e, x1 - e, x1), (y0, y0 + e, y1 - e, y1), (z0, z0 + e, z1 - e, z1), ());
     let _ = d;
     m.quad([a.1, b.1, c.3], [a.2, b.1, c.3], [a.2, b.2, c.3], [a.1, b.2, c.3], col); m.quad([a.2, b.1, c.0], [a.1, b.1, c.0], [a.1, b.2, c.0], [a.2, b.2, c.0], col);
@@ -63,9 +64,9 @@ fn bevel(m: &mut MB, x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32, e: f3
     m.quad([a.2, b.1, c.3], [a.3, b.1, c.2], [a.3, b.2, c.2], [a.2, b.2, c.3], col); m.quad([a.0, b.1, c.2], [a.1, b.1, c.3], [a.1, b.2, c.3], [a.0, b.2, c.2], col);
     m.quad([a.3, b.1, c.1], [a.2, b.1, c.0], [a.2, b.2, c.0], [a.3, b.2, c.1], col); m.quad([a.1, b.1, c.0], [a.0, b.1, c.1], [a.0, b.2, c.1], [a.1, b.2, c.0], col);
 }
-fn halo(m: &mut MB, x: f32, y: f32, z: f32, r: f32, col: V3, k: f32) { m.quad([x - r, y - r, z], [x + r, y - r, z], [x + r, y + r, z], [x - r, y + r, z], [col[0], col[1], col[2], k]); }
+pub(crate) fn halo(m: &mut MB, x: f32, y: f32, z: f32, r: f32, col: V3, k: f32) { m.quad([x - r, y - r, z], [x + r, y - r, z], [x + r, y + r, z], [x - r, y + r, z], [col[0], col[1], col[2], k]); }
 /// A visible cone of light from `p` toward `to`, `r` wide at the end.
-fn cone(m: &mut MB, p: V3, to: V3, r0: f32, r: f32, col: V3, k: f32) {
+pub(crate) fn cone(m: &mut MB, p: V3, to: V3, r0: f32, r: f32, col: V3, k: f32) {
     let d = [to[0] - p[0], to[1] - p[1], to[2] - p[2]]; let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-4); let s = m.d.len();
     tube(m, 0.0, 0.0, 0.0, r, r0, l, 14, [col[0], col[1], col[2], k], false); // v = 1 at the lamp
     let (dx, dy, dz) = (-d[0] / l, -d[1] / l, -d[2] / l); let ay = dx.atan2(dz); let ax = dy.clamp(-1.0, 1.0).acos();
@@ -73,16 +74,16 @@ fn cone(m: &mut MB, p: V3, to: V3, r0: f32, r: f32, col: V3, k: f32) {
 }
 
 impl Build {
-    fn g(&mut self, mat: f32, par: f32, f: impl FnOnce(&mut MB)) { let s = self.o.d.len(); f(&mut self.o); stamp(&mut self.o, s, mat, par); }
+    pub(crate) fn g(&mut self, mat: f32, par: f32, f: impl FnOnce(&mut MB)) { let s = self.o.d.len(); f(&mut self.o); stamp(&mut self.o, s, mat, par); }
     /// Overhead things that must not block the key light.
-    fn up(&mut self, mat: f32, par: f32, f: impl FnOnce(&mut MB)) { let s = self.roof.d.len(); f(&mut self.roof); stamp(&mut self.roof, s, mat, par); }
-    fn fl(&mut self, mat: f32, par: f32, f: impl FnOnce(&mut MB)) { let s = self.floor.d.len(); f(&mut self.floor); stamp(&mut self.floor, s, mat, par); }
-    fn gl(&mut self, mat: f32, par: f32, f: impl FnOnce(&mut MB)) { let s = self.glass.d.len(); f(&mut self.glass); stamp(&mut self.glass, s, mat, par); }
-    fn r(&mut self) -> f32 { self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223); (self.seed >> 8) as f32 / 16777216.0 }
-    fn rr(&mut self, a: f32, b: f32) -> f32 { a + (b - a) * self.r() }
-    fn lamp(&mut self, p: V3, col: V3, k: f32, r: f32, fx: Fx) { let ph = self.lamps.len() as f32 * 1.7; self.lamps.push(Lamp { p, r, c: col, k, fx, ph }); }
+    pub(crate) fn up(&mut self, mat: f32, par: f32, f: impl FnOnce(&mut MB)) { let s = self.roof.d.len(); f(&mut self.roof); stamp(&mut self.roof, s, mat, par); }
+    pub(crate) fn fl(&mut self, mat: f32, par: f32, f: impl FnOnce(&mut MB)) { let s = self.floor.d.len(); f(&mut self.floor); stamp(&mut self.floor, s, mat, par); }
+    pub(crate) fn gl(&mut self, mat: f32, par: f32, f: impl FnOnce(&mut MB)) { let s = self.glass.d.len(); f(&mut self.glass); stamp(&mut self.glass, s, mat, par); }
+    pub(crate) fn r(&mut self) -> f32 { self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223); (self.seed >> 8) as f32 / 16777216.0 }
+    pub(crate) fn rr(&mut self, a: f32, b: f32) -> f32 { a + (b - a) * self.r() }
+    pub(crate) fn lamp(&mut self, p: V3, col: V3, k: f32, r: f32, fx: Fx) { let ph = self.lamps.len() as f32 * 1.7; self.lamps.push(Lamp { p, r, c: col, k, fx, ph }); }
     /// Paint a panel into the stage's picture sheet and get its place back.
-    fn paint(&mut self, c: &mut Ctx, w: f32, h: f32, f: impl FnOnce(&mut Ctx)) -> Uv {
+    pub(crate) fn paint(&mut self, c: &mut Ctx, w: f32, h: f32, f: impl FnOnce(&mut Ctx)) -> Uv {
         let a = ATLAS as f32; let (mut x, mut y, mut row) = self.shelf;
         if x + w + 4.0 > a { x = 0.0; y += row + 4.0; row = 0.0; }
         self.shelf = (x + w + 4.0, y, row.max(h));
@@ -90,20 +91,20 @@ impl Build {
         c.save(); c.begin_path(); c.rect(x, y, w, h); c.clip(); c.translate(x, y); f(c); c.restore();
         [(x + 0.5) / a, 1.0 - (y + h - 0.5) / a, (x + w - 0.5) / a, 1.0 - (y + 0.5) / a]
     }
-    fn sheet(&mut self, emis: f32, cut: f32, alpha: f32) -> usize {
+    pub(crate) fn sheet(&mut self, emis: f32, cut: f32, alpha: f32) -> usize {
         if let Some(i) = self.tex.iter().position(|t| t.emis == emis && t.cut == cut && t.alpha == alpha && t.wave == [0.0; 4] && t.src == 0) { return i; }
         self.tex.push(TexSet { mb: MB::default(), emis, cut, wave: [0.0; 4], alpha, src: 0 }); self.tex.len() - 1
     }
-    fn tq(&mut self, i: usize, u: Uv, a: V3, b: V3, cc: V3, d: V3, col: [f32; 4]) {
+    pub(crate) fn tq(&mut self, i: usize, u: Uv, a: V3, b: V3, cc: V3, d: V3, col: [f32; 4]) {
         let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]; let e2 = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
         let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]; let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6); let n = [n[0] / l, n[1] / l, n[2] / l];
         let q = [(a, u[0], u[1]), (b, u[2], u[1]), (cc, u[2], u[3]), (d, u[0], u[3])]; let m = &mut self.tex[i].mb;
         for k in [0, 1, 2, 0, 2, 3] { m.v(q[k].0, n, col, q[k].1, q[k].2); }
     }
     /// A painted panel facing the camera, by its bottom-left corner.
-    fn panel(&mut self, u: Uv, x: f32, y: f32, z: f32, w: f32, h: f32, emis: f32) { let i = self.sheet(emis, 0.0, 1.0); self.tq(i, u, [x, y, z], [x + w, y, z], [x + w, y + h, z], [x, y + h, z], [1.0; 4]); }
+    pub(crate) fn panel(&mut self, u: Uv, x: f32, y: f32, z: f32, w: f32, h: f32, emis: f32) { let i = self.sheet(emis, 0.0, 1.0); self.tq(i, u, [x, y, z], [x + w, y, z], [x + w, y + h, z], [x, y + h, z], [1.0; 4]); }
     /// A neon word: glowing tubes, a halo, and the light it throws.
-    fn neon(&mut self, c: &mut Ctx, text: &str, x: f32, y: f32, z: f32, h: f32, col: &str, flick: bool) {
+    pub(crate) fn neon(&mut self, c: &mut Ctx, text: &str, x: f32, y: f32, z: f32, h: f32, col: &str, flick: bool) {
         c.font("64px Bungee"); let tw = c.measure(text) + 40.0; let (w, hh) = (tw.min(1400.0), 100.0);
         let t = text.to_string(); let cl = col.to_string();
         let u = self.paint(c, w, hh, move |c| {
@@ -116,20 +117,20 @@ impl Build {
         let k = c3(col); let n = (ww / h).ceil().max(1.0) as i32; for j in 0..n { halo(&mut self.glow, x + ((j as f32 + 0.5) / n as f32 - 0.5) * ww, y, z + 0.05, h * 1.5, k, 0.32); }
         self.lamp([x, y, z + 0.9], k, 1.7 + ww * 0.25, 5.0 + ww * 0.6, if flick { Fx::Flicker } else { Fx::Steady });
     }
-    fn bulb(&mut self, x: f32, y: f32, z: f32, r: f32, col: V3) { let cc = [col[0].powf(1.0 / 2.2), col[1].powf(1.0 / 2.2), col[2].powf(1.0 / 2.2), 1.0]; self.up(EMIT, 3.6, |m| { m.sphere(x, y, z, r, r, r, 6, cc); }); halo(&mut self.glow, x, y, z + r, r * 6.0, col, 0.5); }
+    pub(crate) fn bulb(&mut self, x: f32, y: f32, z: f32, r: f32, col: V3) { let cc = [col[0].powf(1.0 / 2.2), col[1].powf(1.0 / 2.2), col[2].powf(1.0 / 2.2), 1.0]; self.up(EMIT, 3.6, |m| { m.sphere(x, y, z, r, r, r, 6, cc); }); halo(&mut self.glow, x, y, z + r, r * 6.0, col, 0.5); }
     /// A drooping string of bulbs.
-    fn string(&mut self, a: V3, b: V3, sag: f32, n: usize, cols: &[&str]) {
+    pub(crate) fn string(&mut self, a: V3, b: V3, sag: f32, n: usize, cols: &[&str]) {
         let p = |t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t - sag * 4.0 * t * (1.0 - t), a[2] + (b[2] - a[2]) * t];
         for i in 0..n { let (t0, t1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32); self.up(PLAIN, 0.0, |m| rod(m, p(t0), p(t1), 0.012, 4, hx("#17171c"))); let q = p((t0 + t1) / 2.0); self.bulb(q[0], q[1] - 0.09, q[2], 0.055, c3(cols[i % cols.len()])); }
     }
     fn fan(&mut self, x: f32, y: f32, z: f32, s: f32, sit: bool) { let (who, ph) = ((self.r() * 97.0) as usize, self.r() * TAU); let flip = x > 10.0; self.fans.push(Fan { p: [x, y, z], who, s, sit, flip, ph }); }
-    fn sofa(&mut self, x: f32, z: f32, w: f32, col: &str, sitters: usize) {
+    pub(crate) fn sofa(&mut self, x: f32, z: f32, w: f32, col: &str, sitters: usize) {
         let k = hx(col);
         self.g(CLOTH, 1.0, |m| { bevel(m, x, 0.12, z - 0.45, x + w, 0.48, z + 0.45, 0.07, k); bevel(m, x, 0.3, z - 0.62, x + w, 1.1, z - 0.28, 0.1, k); bevel(m, x - 0.18, 0.1, z - 0.6, x + 0.1, 0.78, z + 0.48, 0.09, k); bevel(m, x + w - 0.1, 0.1, z - 0.6, x + w + 0.18, 0.78, z + 0.48, 0.09, k); });
         let n = (w / 0.8).round().max(1.0) as i32; self.g(CLOTH, 1.0, |m| for i in 0..n { let a = x + 0.1 + (w - 0.2) * i as f32 / n as f32; let b = x + 0.1 + (w - 0.2) * (i + 1) as f32 / n as f32; bevel(m, a + 0.02, 0.44, z - 0.3, b - 0.02, 0.62, z + 0.47, 0.06, [k[0] * 1.15, k[1] * 1.15, k[2] * 1.15, 1.0]); });
         for i in 0..sitters { let fx = x + w * (i as f32 + 0.5) / sitters as f32; self.fan(fx, 0.12, z + 0.12, 0.92, true); }
     }
-    fn plant(&mut self, x: f32, z: f32, s: f32, pot: &str) {
+    pub(crate) fn plant(&mut self, x: f32, z: f32, s: f32, pot: &str) {
         self.g(GLOSS, 0.6, |m| { tube(m, x, 0.0, z, 0.2 * s, 0.28 * s, 0.45 * s, 14, hx(pot), true); });
         let n = 13; let mut v = vec![]; for i in 0..n { v.push((self.r(), self.r(), i)); }
         self.g(LEAF, 0.0, |m| for (r1, r2, i) in v { // arching leaves in three pieces
@@ -138,7 +139,7 @@ impl Build {
             for k in 0..4 { let (t0, t1) = (k as f32 / 4.0, (k + 1) as f32 / 4.0); let (p0, p1) = (p(t0), p(t1)); let (w0, w1) = (wd(t0), wd(t1)); m.quad([p0[0] + sz * w0, p0[1], p0[2] - sx * w0], [p0[0] - sz * w0, p0[1], p0[2] + sx * w0], [p1[0] - sz * w1, p1[1], p1[2] + sx * w1], [p1[0] + sz * w1, p1[1], p1[2] - sx * w1], col); }
         });
     }
-    fn flag_cloth(&mut self, c: &mut Ctx, id: &'static str, x: f32, y: f32, z: f32, w: f32, h: f32, hang: bool) {
+    pub(crate) fn flag_cloth(&mut self, c: &mut Ctx, id: &'static str, x: f32, y: f32, z: f32, w: f32, h: f32, hang: bool) {
         let u = self.paint(c, 150.0, 100.0, |c| { let f = crate::stage::flag(id); crate::stage::draw_flag(c, &f, 0.0, 0.0, 150.0, 100.0); });
         let wave = if hang { [0.05, 1.3, 2.2, 0.0] } else { [0.12, 3.0, 2.6, 1.0] };
         let i = self.tex.iter().position(|t| t.wave == wave).unwrap_or_else(|| { self.tex.push(TexSet { mb: MB::default(), emis: 0.05, cut: 0.0, wave, alpha: 1.0, src: 0 }); self.tex.len() - 1 });
@@ -149,7 +150,7 @@ impl Build {
             let q = [p(a, b), p(a + 1, b), p(a + 1, b + 1), p(a, b + 1)]; for k in [0, 1, 2, 0, 2, 3] { m.v(q[k].0, [0.0, 0.0, 1.0], q[k].1, q[k].2, q[k].3); }
         } }
     }
-    fn speaker(&mut self, x: f32, y: f32, z: f32, s: f32) {
+    pub(crate) fn speaker(&mut self, x: f32, y: f32, z: f32, s: f32) {
         self.g(PLAIN, 0.0, |m| bevel(m, x - 0.6 * s, y, z - 0.5 * s, x + 0.6 * s, y + 1.0 * s, z + 0.4 * s, 0.05, hx("#1b1a22")));
         self.g(METAL, 0.4, |m| { let f = m.d.len(); tube(m, 0.0, 0.0, 0.0, 0.42 * s, 0.4 * s, 0.05, 24, hx("#4a4858"), false); xf(m, f, &t2(&at(x, y + 0.5 * s, z + 0.4 * s), &rx(PI / 2.0))); });
         self.g(PLAIN, 0.0, |m| { let f = m.d.len(); tube(m, 0.0, 0.0, 0.0, 0.38 * s, 0.12 * s, -0.12, 24, hx("#0c0b10"), true); m.sphere(0.0, -0.06, 0.0, 0.12 * s, 0.08, 0.12 * s, 10, hx("#2c2a36")); xf(m, f, &t2(&at(x, y + 0.5 * s, z + 0.44 * s), &rx(PI / 2.0))); });
@@ -187,7 +188,7 @@ pub fn fan_quad(m: &mut MB, f: &Fan, t: f32, hype: f32, beat: f32, lit: f32) {
 }
 
 pub fn build(c: &mut Ctx, id: &str, b: &mut Build) {
-    match id { "rooftop" => rooftop(c, b), "dispensary" => dispensary(c, b), "mesa" => mesa(c, b), "rave" => rave(c, b), "yacht" => yacht(c, b), "summit" => summit(c, b), _ => cave(c, b) }
+    match id { "rooftop" => rooftop(c, b), "dispensary" => dispensary(c, b), "mesa" => mesa(c, b), "rave" => rave(c, b), "yacht" => yacht(c, b), "summit" => summit(c, b), "garage" => crate::garage::room::build(c, b), _ => cave(c, b) }
 }
 
 // ================================================================ THE CAVE: an underground car park turned lounge
@@ -265,7 +266,7 @@ fn cave(c: &mut Ctx, b: &mut Build) {
     for (i, id) in ["usa", "uk", "france", "canada", "japan", "india", "germany", "brazil"].into_iter().enumerate() { b.flag_cloth(c, id, -7.0 + i as f32 * 4.4 + if i > 3 { 1.2 } else { 0.0 }, 4.55, -8.55, 1.2, 0.85, true); }
 }
 /// A long low saloon, side-on. `warm` lights its lamps.
-fn car(b: &mut Build, x: f32, z: f32, col: &str, warm: bool) {
+pub(crate) fn car(b: &mut Build, x: f32, z: f32, col: &str, warm: bool) {
     let k = hx(col);
     b.g(GLOSS, 0.0, |m| {
         bevel(m, x - 2.6, 0.34, z - 0.95, x + 2.6, 0.92, z + 0.95, 0.16, k);
@@ -532,11 +533,11 @@ pub fn animate(id: &str, t: f32, beat: f32, m: &mut Moving) {
         _ => {}
     }
 }
-fn flame(m: &mut Moving, x: f32, y: f32, z: f32, s: f32, t: f32) {
+pub(crate) fn flame(m: &mut Moving, x: f32, y: f32, z: f32, s: f32, t: f32) {
     for i in 0..9 { let f = i as f32; let l = (t * 1.5 + f * 0.111).fract(); let w = (1.0 - l) * 0.36 * s + 0.05; let (cx, cy) = (x + ((t * 3.0 + f * 5.0).sin() * 0.16 + (f * 2.2).sin() * 0.14) * s * (1.0 - l * 0.5), y + l * 1.25 * s); let c = [1.0, 0.62 - 0.45 * l, 0.16 * (1.0 - l)]; m.glow.quad([cx - w, cy - w * 1.4, z + 0.02 * f], [cx + w, cy - w * 1.4, z + 0.02 * f], [cx + w, cy + w * 1.9, z + 0.02 * f], [cx - w, cy + w * 1.9, z + 0.02 * f], [c[0], c[1], c[2], 1.5 * (1.0 - l) * (l * 8.0).min(1.0)]); }
 }
 /// A bright line facing the camera (soft across its width).
-fn line(m: &mut MB, a: V3, b: V3, w: f32, col: V3, k: f32) {
+pub(crate) fn line(m: &mut MB, a: V3, b: V3, w: f32, col: V3, k: f32) {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]); let l = (dx * dx + dy * dy).sqrt().max(1e-4); let (nx, ny) = (-dy / l * w, dx / l * w); let c = [col[0], col[1], col[2], k];
     let n = [0.0, 0.0, 1.0]; let q = [([a[0] - nx, a[1] - ny, a[2]], 0.0), ([b[0] - nx * 2.0, b[1] - ny * 2.0, b[2]], 0.0), ([b[0] + nx * 2.0, b[1] + ny * 2.0, b[2]], 1.0), ([a[0] + nx, a[1] + ny, a[2]], 1.0)];
     for i in [0, 1, 2, 0, 2, 3] { m.v(q[i].0, n, c, 0.5, q[i].1); }
