@@ -399,7 +399,8 @@ impl Garage {
         let mut mv = Moving::default(); let mut pics = Pics::default(); let mut parts: Vec<(&'static str, M4)> = vec![];
         self.place(&mut mv, &mut pics, &mut parts, e, f, lava);
         let mut mood = room::mood(self.mood, self.door); if e[2] < -room::RD { mood.part.0 = 0.0; }
-        let shot = RoomShot { stage: "garage", t: wt, vp, eye: e, basis: [right, up, [-f[0], -f[1], -f[2]]], focal: (pm[0], pm[5]), near: NEAR, mood, lamps: &lamps, mv: &mv, pic_mb: &pics.mb, pics: &pics.v, parts: &parts, drift: clamp(g("drift") * vis, 0.0, 1.0), blur: 0.0, dust: [e[0] - 8.0, e[0] + 8.0, e[2] - 8.0, e[2] + 8.0] };
+        let beat = { let (at, rate) = audio::garage_pos(); if rate > 0.0 { (1.0 - (at.rem_euclid(4.0) / 4.0) * 1.6).max(0.0).powi(2) } else { 0.0 } };
+        let shot = RoomShot { stage: "garage", t: wt, beat, vp, eye: e, basis: [right, up, [-f[0], -f[1], -f[2]]], focal: (pm[0], pm[5]), near: NEAR, mood, lamps: &lamps, mv: &mv, pic_mb: &pics.mb, pics: &pics.v, parts: &parts, drift: clamp(g("drift") * vis, 0.0, 1.0), blur: 0.0, dust: [e[0] - 8.0, e[0] + 8.0, e[2] - 8.0, e[2] + 8.0] };
         let Some((scene, ..)) = set.room(c, &shot) else { return };
         let Some(bufs) = &self.bufs else { return };
         let gl = &self.gl; let next = 1 - self.shown;
@@ -554,7 +555,7 @@ impl Garage {
         if !busy {
         // top-right: station + clock
         Self::txt(c, &format!("♪ {}{}", audio::STATIONS[self.station], if self.muted { " (muted)" } else { "" }), W - 22.0, 30.0, &f(13.0, FD), "#ff9fe6", "right", true);
-        Self::txt(c, "1 h ≈ 1 min   •   hold TAB for the trip journal", W - 22.0, 50.0, &f(12.0, FB), "#8d93a0", "right", true);
+        if act.is_empty() { Self::txt(c, &format!("TROPHIES {}/15   •   LIGHTERS {}/10", self.fun.book.count(), self.fun.book.lighters.count_ones()), W - 22.0, 50.0, &f(12.0, FB), "#c9b06a", "right", true); } else { Self::txt(c, "1 h ≈ 1 min   •   hold TAB for the trip journal", W - 22.0, 50.0, &f(12.0, FB), "#8d93a0", "right", true); }
         // adderall: suddenly very organised
         if g("focus") > 0.4 {
             let tasks = ["alphabetize the stash", "reorganize the snack shelf by colour", "clean the pool cues", "write a 5-year plan for the garage", "start a podcast?"];
@@ -668,7 +669,7 @@ impl Garage {
         c.fill_style("rgba(6,7,12,0.72)"); c.fill_rect(0.0, 0.0, W, H);
         let cx = W / 2.0;
         c.shadow_color("#39ff6a"); c.shadow_blur(24.0); Self::txt(c, "THE GARAGE", cx, 170.0, "64px Bungee", "#d8ffe4", "center", false); c.shadow_blur(0.0);
-        Self::txt(c, if self.started { "PAUSED • THE GARAGE" } else { "HIGH OFFICE • CHILL MODE • NO FIGHTING, JUST VIBES" }, cx, 204.0, "15px Arial", "#9aa3ad", "center", false);
+        Self::txt(c, if self.started { "PAUSED • THE GARAGE" } else { "POOL • DARTS • HOOPS • ARCADE • A CAR • A DOG • NO FIGHTING, JUST VIBES" }, cx, 204.0, "15px Arial", "#9aa3ad", "center", false);
         let items = self.menu_items(); self.menu_hits.clear();
         for (i, s) in items.iter().enumerate() {
             let (w, h) = if i == 0 || i == 5 { (380.0, 48.0) } else { (300.0, 36.0) }; let x = cx - w / 2.0; let y = 240.0 + i as f32 * 52.0 + if i > 0 { 8.0 } else { 0.0 } + if i == 5 { 8.0 } else { 0.0 };
@@ -678,7 +679,7 @@ impl Garage {
             Self::txt(c, s, cx, y + h / 2.0 + 6.0, if i == 0 || i == 5 { "18px Bungee" } else { "600 15px Arial" }, if on { "#ffffff" } else { "#c8ccd4" }, "center", false);
             self.menu_hits.push((x, y, w, h));
         }
-        for (i, l) in ["WASD / arrows: walk  •  SHIFT: sprint  •  mouse: look  •  E or click: use", "TAB: trip journal  •  R: sober up  •  V: visual intensity  •  M: mute  •  ESC: this menu",
+        for (i, l) in ["WASD / arrows: walk  •  SHIFT: sprint  •  mouse: look  •  E or click: use  •  hold and let go: aim and throw  •  Q: stop what you are doing", "TAB: trip journal  •  R: sober up  •  V: visual intensity  •  M: mute  •  ESC: this menu",
             "Effects, timings and risks are based on commonly reported real-world info. Not medical advice."].iter().enumerate() {
             Self::txt(c, l, cx, 610.0 + i as f32 * 24.0, "14px Arial", if i == 2 { "#8d93a0" } else { "#aeb4bf" }, "center", false);
         }

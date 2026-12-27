@@ -194,6 +194,7 @@ impl Mallow {
     fn draw(&self, mv: &mut Moving, parts: &mut Vec<(&'static str, M4)>, t: f32) {
         let tip = [FIRE[0] + 0.02 + (t * 1.3).sin() * 0.012, 0.92 - 0.30 * self.dip, FIRE[2] + 0.12]; let hand = [FIRE[0] + 0.42, 0.98, FIRE[2] + 1.12]; let (dx, dy, dz) = (hand[0] - tip[0], hand[1] - tip[1], hand[2] - tip[2]); let l = (dx * dx + dy * dy + dz * dz).sqrt(); let _ = &parts;
         let s = mv.o.d.len(); rod(&mut mv.o, [tip[0] - dx / l * 0.03, tip[1] - dy / l * 0.03, tip[2] - dz / l * 0.03], hand, 0.007, 6, hx("#8a5a34")); stamp(&mut mv.o, s, WOOD, 1.0);
+        mv.lamps.push(Lamp { p: [FIRE[0] + 0.35, 1.35, FIRE[2] + 0.95], r: 2.0, c: [1.0, 0.86, 0.68], k: 2.2, fx: Fx::Steady, ph: 0.0 });
         let k = self.cook; let mixc = |a: V3, b: V3, u: f32| { let u = clamp(u, 0.0, 1.0); [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u] }; let c = if k < 0.85 { mixc([0.98, 0.96, 0.92], [0.86, 0.55, 0.22], (k - 0.25) / 0.6) } else { mixc([0.86, 0.55, 0.22], [0.07, 0.05, 0.04], (k - 0.85) / 0.35) };
         let s = mv.o.d.len(); let puff = 1.0 + 0.22 * k.min(1.0); mv.o.sphere(tip[0], tip[1], tip[2], 0.042 * puff, 0.048 * puff, 0.042 * puff, 12, [c[0], c[1], c[2], 1.0]); stamp(&mut mv.o, s, CLOTH, 0.0);
         if self.fire > 0.0 { for i in 0..6 { let l = (t * 2.0 + i as f32 / 6.0).fract(); orb(&mut mv.glow, [tip[0], tip[1] + l * 0.2, tip[2]], 0.09 * (1.0 - l * 0.6), [1.0, 0.5 - 0.3 * l, 0.1], 1.6 * (1.0 - l)); } }
@@ -218,7 +219,7 @@ impl Scope {
     fn draw(&self, parts: &mut Vec<(&'static str, M4)>, active: bool) { parts.push(("tripod", pose(SCOPE, 0.0, 0.0, 0.0))); if !active { parts.push(("scope", pose([SCOPE[0], 1.32, SCOPE[2]], -self.yaw + 0.3, self.pitch.max(0.35), 0.0))); } }
     fn hud(&self, c: &mut Ctx, seen: u32) {
         c.fill_style("#000000"); c.begin_path(); c.rect(0.0, 0.0, 1280.0, 720.0); c.move_to(970.0, 360.0); c.arc(640.0, 360.0, 330.0, 0.0, TAU); c.close_path(); c.fill_evenodd(); c.fill_style(crate::gfx::rad(640.0, 360.0, 250.0, 640.0, 360.0, 332.0).stop(0.0, "rgba(0,0,0,0)").stop(1.0, "rgba(0,0,0,0.85)")); c.begin_path(); c.arc(640.0, 360.0, 332.0, 0.0, TAU); c.fill(); c.stroke_style("rgba(255,255,255,0.22)"); c.line_width(1.5); for (a, b, x, y) in [(640.0, 40.0, 640.0, 330.0), (640.0, 390.0, 640.0, 680.0), (320.0, 360.0, 610.0, 360.0), (670.0, 360.0, 960.0, 360.0)] { c.begin_path(); c.move_to(a, b); c.line_to(x, y); c.stroke(); }
-        score(c, "TELESCOPE", &[("SPOTTED", format!("{}/5", seen.count_ones()))]); if let Some(i) = self.on { txt(c, if seen >> i & 1 == 1 { SIGHTS[i].0 } else { "HOLD STILL..." }, 640.0, 600.0, 24.0, true, "#9fe3ff", "center"); }
+        score(c, "TELESCOPE", &[("SPOTTED", format!("{}/5", seen.count_ones()))]); if let Some(i) = self.on { txt(c, if seen >> i & 1 == 1 { SIGHTS[i].0 } else { "HOLD STILL..." }, 640.0, 112.0, 24.0, true, "#9fe3ff", "center"); }
         for i in 0..5 { let on = seen >> i & 1 == 1; txt(c, if on { SIGHTS[i].0 } else { "?" }, 40.0, 560.0 + i as f32 * 26.0, 14.0, true, if on { "#9fe3ff" } else { "#5a6270" }, "left"); } hint(c, "MOUSE OR WASD: LOOK AROUND THE SKY   •   Q: STOP");
     }
 }
@@ -255,19 +256,19 @@ impl Rockets {
     }
     fn burst(&mut self, p: V3, kind: u32) {
         audio::garage_sfx("boom"); const COL: [V3; 6] = [[1.0, 0.25, 0.2], [0.3, 0.6, 1.0], [1.0, 0.8, 0.25], [0.35, 1.0, 0.45], [1.0, 0.35, 0.9], [0.95, 0.95, 1.0]]; let c = COL[(rnd() * 6.0) as usize % 6]; let d = COL[(rnd() * 6.0) as usize % 6]; self.flash.push((p, c, 1.0));
-        let n = if kind == 3 { 110 } else { 90 }; let sp = 9.0 + rnd() * 4.0;
+        let n = if kind == 3 { 110 } else { 90 }; let sp = 15.0 + rnd() * 6.0;
         for i in 0..n { let f = i as f32; let y = 1.0 - 2.0 * (f + 0.5) / n as f32; let r = (1.0 - y * y).sqrt(); let a = f * 2.399; let dir = [a.cos() * r, y, a.sin() * r];
             let (v, life, drag, cc) = match kind { 1 => { let a = f / n as f32 * TAU; ([a.cos() * sp, a.sin() * sp * 0.25, a.sin() * sp], 1.7, 1.1, c) } // ring
                 2 => ([dir[0] * sp * 0.7, dir[1] * sp * 0.7 + 2.0, dir[2] * sp * 0.7], 3.0, 0.9, [1.0, 0.72, 0.3]), // willow
-                3 => { let a = f / n as f32 * TAU; let (hx_, hy) = (16.0 * a.sin().powi(3), 13.0 * a.cos() - 5.0 * (2.0 * a).cos() - 2.0 * (3.0 * a).cos() - (4.0 * a).cos()); ([hx_ * 0.62, hy * 0.62, 0.0], 2.0, 1.25, [1.0, 0.25, 0.45]) } // heart
+                3 => { let a = f / n as f32 * TAU; let (hx_, hy) = (16.0 * a.sin().powi(3), 13.0 * a.cos() - 5.0 * (2.0 * a).cos() - 2.0 * (3.0 * a).cos() - (4.0 * a).cos()); ([hx_ * 0.95, hy * 0.95, 0.0], 2.1, 1.25, [1.0, 0.25, 0.45]) } // heart
                 4 => { let k = if i % 2 == 0 { 1.0 } else { 0.5 }; ([dir[0] * sp * k, dir[1] * sp * k, dir[2] * sp * k], 1.8, 1.2, if i % 2 == 0 { c } else { d }) } // two shells
                 5 => { let a = (i % 6) as f32 / 6.0 * TAU; let l = 0.3 + (i / 6) as f32 / 15.0; ([a.cos() * sp * l, a.sin() * sp * l, (rnd() - 0.5) * 1.0], 2.0, 1.1, c) } // star
                 _ => ([dir[0] * sp, dir[1] * sp, dir[2] * sp], 1.7, 1.15, c) };
-            let k = 0.92 + rnd() * 0.16; self.sparks.push(Spark { p, v: [v[0] * k, v[1] * k, v[2] * k], c: cc, t: 0.0, life: life * (0.8 + rnd() * 0.4), drag, r: 0.32 }); }
+            let k = 0.92 + rnd() * 0.16; self.sparks.push(Spark { p, v: [v[0] * k, v[1] * k, v[2] * k], c: cc, t: 0.0, life: life * (0.8 + rnd() * 0.4), drag, r: 0.46 }); }
     }
     pub fn draw(&self, mv: &mut Moving, t: f32) {
-        for s in &self.sparks { let k = 1.0 - s.t / s.life; let tw = if k < 0.4 { 0.5 + 0.5 * (t * 40.0 + s.p[0] * 9.0).sin() } else { 1.0 }; orb(&mut mv.glow, s.p, s.r * (0.5 + 0.7 * k), s.c, 2.4 * k * tw); if s.t < 0.7 && s.r > 0.2 { let q = [s.p[0] - s.v[0] * 0.045, s.p[1] - s.v[1] * 0.045, s.p[2] - s.v[2] * 0.045]; orb(&mut mv.glow, q, s.r * 0.6, s.c, 1.1 * k); } }
-        for (p, c, k) in &self.flash { orb(&mut mv.glow, *p, 9.0 * (1.3 - k), *c, 0.8 * k); mv.lamps.push(Lamp { p: [p[0] * 0.6, 9.0, p[2] * 0.55 - 4.0], r: 30.0, c: *c, k: 5.0 * k, fx: Fx::Steady, ph: 0.0 }); }
+        for s in &self.sparks { let k = 1.0 - s.t / s.life; let tw = if k < 0.4 { 0.5 + 0.5 * (t * 40.0 + s.p[0] * 9.0).sin() } else { 1.0 }; orb(&mut mv.glow, s.p, s.r * (0.5 + 0.7 * k), s.c, 2.4 * k * tw); if s.t < 0.9 && s.r > 0.2 { for (b, w) in [(0.035f32, 0.7f32), (0.07, 0.5), (0.11, 0.35)] { orb(&mut mv.glow, [s.p[0] - s.v[0] * b, s.p[1] - s.v[1] * b, s.p[2] - s.v[2] * b], s.r * w, s.c, 1.3 * k * w); } } }
+        for (p, c, k) in &self.flash { orb(&mut mv.glow, *p, 16.0 * (1.3 - k), *c, 0.8 * k); mv.lamps.push(Lamp { p: [p[0] * 0.6, 9.0, p[2] * 0.55 - 4.0], r: 30.0, c: *c, k: 5.0 * k, fx: Fx::Steady, ph: 0.0 }); }
         for (i, q) in self.queue.iter().enumerate().take(1) { orb(&mut mv.glow, [ROCKETS[0] - 0.35 + i as f32 * 0.14, 0.72, ROCKETS[2]], 0.25, [1.0, 0.8, 0.4], 1.6 * (0.6 + 0.4 * (q * 60.0).sin())); }
     }
 }
@@ -373,4 +374,39 @@ impl Fun {
             txt(c, "TROPHY FOR THE CABINET", 640.0, y + 24.0, 14.0, true, "#ffd34d", "center"); txt(c, super::book::GOALS[i].0, 640.0, y + 58.0, 32.0, true, "#ffffff", "center"); c.global_alpha(1.0); }
         let _ = (t, PLAIN);
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const DT: f32 = 1.0 / 60.0;
+    const YOU: Cam = Cam { e: [0.0, 1.65, 5.0], yaw: 0.0, pitch: 0.0, fov: 70.0 };
+    fn go(f: &mut Fun, pad: Pad, secs: f32) { let w = room::colliders(); for i in 0..(secs / DT).round() as i32 { let mut p = pad.clone(); if i > 0 { p.click = false; p.step = (0, 0); } f.step(&p, &YOU, &w, 0, 1.0, 0.0, 0.0, DT); } }
+    fn new() -> Fun { crate::game::TEST_MODE.store(true, std::sync::atomic::Ordering::Relaxed); crate::gfx::seed_rng(12); Fun::load() }
+    #[test]
+    fn a_throw_in_the_green_goes_in() {
+        for side in [-3.0f32, -1.4, 0.0, 1.4, 3.0] { let mut f = new(); f.start("hoops", &mut Told::default(), 0.0); f.hoops.side = side; let want = (f.hoops.ideal() - 5.0) / 4.6; assert!(want > 0.15 && want < 0.85, "side {side}: {want}"); while f.hoops.pull < want { go(&mut f, Pad { held: true, ..Default::default() }, DT); } go(&mut f, Pad::default(), 2.0); assert_eq!(f.hoops.made, 1, "missed from {side}"); }
+    }
+    #[test]
+    fn the_dart_board_counts_right() {
+        let n = |x: f32, y: f32| dart_points(x, y).0; assert_eq!((n(0.0, 0.0), n(0.0, 0.016), n(0.0, 0.139), n(0.0, 0.224), n(0.0, 0.18), n(0.0, 0.3)), (50, 25, 60, 40, 20, 0)); assert_eq!((n(0.18, 0.0), n(0.0, -0.18), n(-0.18, 0.0)), (6, 3, 11));
+        let mut f = new(); f.start("darts", &mut Told::default(), 0.0); for _ in 0..9 { go(&mut f, Pad { held: true, ..Default::default() }, 0.9); go(&mut f, Pad::default(), 2.2); } assert!(f.book.best("darts") > 20.0);
+    }
+    #[test]
+    fn hitting_the_bag_scores_and_timing_pays() { let mut f = new(); f.start("bag", &mut Told::default(), 0.0); go(&mut f, Pad::default(), 3.1); let mut n = 0; while f.bag.time > 0.0 { let hit = f.bag.a.0 < 0.3 && f.bag.v.0 < -0.3; if hit { go(&mut f, Pad { held: true, click: true, ..Default::default() }, DT); go(&mut f, Pad::default(), DT * 3.0); n += 1; } else { let p = if n == 0 { Pad { held: true, click: true, ..Default::default() } } else { Pad::default() }; n += (n == 0) as i32; go(&mut f, p, DT); } } assert!(f.bag.score > 400.0, "{} from {n} hits", f.bag.score); assert!(f.book.best("bag") > 0.0); }
+    #[test]
+    fn a_beat_survives_saving() { let mut m = Mixer::default(); m.beat.on[6][3] = 5; m.beat.bpm = 126.0; let s = m.code(); let mut k = Mixer { beat: PRESETS(3), ..Default::default() }; k.load(&s); assert_eq!(k.code(), s); k.load("90:nonsense"); assert_eq!(k.code(), s); }
+    #[test]
+    fn the_car_drives_out_and_spins() {
+        let mut f = new(); let mut t = Told::default(); assert!(!f.start("car", &mut t, 0.0)); go(&mut f, Pad::default(), 2.0); assert!(f.start("car", &mut t, 0.0) && t.open_door); go(&mut f, Pad { mv: (0.0, 1.0), ..Default::default() }, 2.6); assert!(f.drive.car.p[2] < -16.0, "{:?}", f.drive.car.p);
+        for _ in 0..12 { go(&mut f, Pad { mv: (1.0, 1.0), brake: true, ..Default::default() }, 0.5); go(&mut f, Pad { mv: (1.0, 1.0), ..Default::default() }, 0.4); } assert!(f.book.has(7), "no donut"); let c = f.drive.car.p; assert!(c[0].abs() < 35.0 && c[2] < -8.0 && c[2] > -29.0, "{c:?}"); f.stop(&mut t); assert!(t.stand.is_some() && !f.busy());
+    }
+    #[test]
+    fn the_truck_flattens_cans() { let mut f = new(); f.start("rc", &mut Told::default(), 0.0); f.drive.rc = super::super::drive::Wheels::at(-4.4, 3.2, 0.0); go(&mut f, Pad { mv: (0.0, 1.0), ..Default::default() }, 1.4); assert_eq!(f.drive.cans_left(), 11); }
+    #[test]
+    fn marshmallows_go_golden() { let mut f = new(); f.start("mallow", &mut Told::default(), 0.0); while f.mallow.cook < 0.8 { go(&mut f, Pad { held: true, ..Default::default() }, DT); } go(&mut f, Pad::default(), 2.0); assert_eq!((f.mallow.eaten, f.mallow.streak), (1, 1)); }
+    #[test]
+    fn ten_rockets_make_a_finale() { let mut f = new(); for _ in 0..10 { f.start("rockets", &mut Told::default(), 0.0); go(&mut f, Pad::default(), 0.7); } assert!(f.book.has(11)); go(&mut f, Pad::default(), 12.0); assert!(f.rockets.sparks.is_empty() && f.rockets.up.is_empty()); }
+    #[test]
+    fn the_sky_can_be_ticked_off() { let mut f = new(); f.start("scope", &mut Told::default(), 0.0); for i in 0..5 { let d = sight_dir(i, 0.0); f.scope.yaw = d[0].atan2(-d[2]); f.scope.pitch = d[1].asin(); go(&mut f, Pad::default(), 1.2); } assert_eq!(f.book.sights, 31); assert!(f.book.has(12)); }
 }

@@ -17,7 +17,7 @@ const SCENES: [Scene; 7] = [
         pa: "_30 f3 _3 f40 fJ3 _8 dJ3 _7 u3 _7 J3 _7 J3 _7 K3 _7 K3 _300", pb: "_36 f3 _3 f30 _130 % @105 _6 K3 _8 J3 _8 K3 _8 u3 _8 J3 _8 J3 _8 K3 _8 K3 _60",
         cuts: &[(0.0, Cam::Crane), (1.35, Cam::Low(1.0)), (2.35, Cam::Track), (3.7, Cam::Orbit(1.0)), (5.3, Cam::Low(-1.0)), (6.9, Cam::Wide)] },
     Scene { stage: "rave", a: "macron", b: "takaichi", gap: 520.0, meter: 100.0, len: 7.6,
-        pa: "_34 u3 _400", pb: "_20 U3 _50 @100 _6 J3 _8 J3 _8 dJ3 _8 u3 _8 J3 _8 J3 _8 K3 _8 K3 _50 % I3 _60",
+        pa: "_500", pb: "_30 @100 _6 J3 _8 J3 _8 dJ3 _8 u3 _8 J3 _8 J3 _8 K3 _8 K3 _50 % I3 _60",
         cuts: &[(0.0, Cam::Push), (1.1, Cam::Orbit(-1.0)), (2.5, Cam::Low(-1.0)), (4.0, Cam::Track), (5.4, Cam::Face(1)), (6.1, Cam::Wide)] },
     Scene { stage: "yacht", a: "meloni", b: "burnham", gap: 640.0, meter: 60.0, len: 7.4,
         pa: "_24 @100 _6 K3 _8 J3 _8 K3 _8 u3 _8 J3 _8 J3 _8 K3 _8 K3 _40 % @150 fJ3 _8 dJ3 _8 u3 _8 J3 _8 J3 _8 K3 _60", pb: "_500",
@@ -178,13 +178,14 @@ mod tests {
     /// Every scene of the opening film lands real combos, and it leaves no trace on the game that shows it.
     #[test]
     fn opening_film_has_action() {
-        crate::game::TEST_MODE.store(true, std::sync::atomic::Ordering::Relaxed); crate::gfx::seed_rng(5);
+        crate::game::TEST_MODE.store(true, std::sync::atomic::Ordering::Relaxed); 
+        for seed in [5u64, 77, 901, 4242] { crate::gfx::seed_rng(seed); // whatever the dice say
         let mut r = Reel::new(); let mut best = [0i32; 7]; let mut log = String::new(); let mut act = [0u64; 2];
         for _ in 0..60 * 75 {
             let s = r.scene; let t = r.t; r.step(1.0 / 60.0); r.shoot(1.0 / 60.0, 640.0); r.g.cb.hits.clear(); if r.scene != s { log += &format!("\n -- {} {}\n", s, best[s]); if r.scene == 0 { break; } continue; }
             for i in 0..2 { let f = &r.g.fs[i]; best[s] = best[s].max(f.combo); if f.act_id != act[i] { act[i] = f.act_id; log += &format!("{:.2}{}:{} ", t, if i == 0 { "A" } else { "B" }, f.state); } }
         }
         println!("{log}\nbest combo in each scene: {best:?}");
-        assert!(best.iter().all(|b| *b >= 4), "{best:?}");
+        assert!(best.iter().all(|b| *b >= 4), "seed {seed}: {best:?}"); }
     }
 }

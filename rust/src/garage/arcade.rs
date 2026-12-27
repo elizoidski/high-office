@@ -160,3 +160,18 @@ impl Bricks {
         glass(c);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::garage::fun::Pad;
+    const DT: f32 = 1.0 / 60.0;
+    #[test]
+    fn the_machines_play_themselves() { crate::gfx::seed_rng(4); let mut a = Arcade::default(); let mut best = (0.0f32, 0.0f32); for _ in 0..(180.0 / DT) as i32 { a.road.idle(DT); a.bricks.idle(DT); best = (best.0.max(a.road.score), best.1.max(a.bricks.score)); assert!(a.bricks.balls.iter().all(|b| b.x > 0.0 && b.x < W)); } assert!(best.0 > 800.0 && best.1 > 200.0, "{best:?}"); }
+    #[test]
+    fn a_game_ends_and_starts_again() {
+        crate::gfx::seed_rng(8); let mut a = Arcade::default(); let mut book = Book::default(); a.road.begin(); a.bricks.begin();
+        for i in 0..(240.0 / DT) as i32 { let pad = Pad { click: i % 90 == 0 && a.road.over <= 0.0, ..Default::default() }; let mut x = Cx { t: 0.0, pad: &pad, book: &mut book, out: vec![], drunk: 0.0 }; a.road.step(&mut x, DT); a.bricks.step(&mut x, DT); }
+        assert!(a.road.over > 0.0, "standing still should lose"); assert!(book.best("road") > 0.0); let pad = Pad { click: true, ..Default::default() }; let mut x = Cx { t: 0.0, pad: &pad, book: &mut book, out: vec![], drunk: 0.0 }; a.road.step(&mut x, DT); assert!(a.road.over <= 0.0 && a.road.score < 10.0);
+    }
+}

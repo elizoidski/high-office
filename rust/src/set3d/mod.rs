@@ -104,7 +104,8 @@ struct Lens { vp: M4, eye: V3, fx: f32, fy: f32, near: f32, focus: f32, sky: (f3
 /// A run of triangles in the frame's picture mesh that uses one canvas picture (screens, labels, fish, people).
 pub struct Pic { pub tex: glow::Texture, pub emis: f32, pub cut: f32, pub alpha: f32, pub from: usize, pub to: usize }
 /// A free walk through a set (the garage): the caller owns the camera, the lamps and everything that moves.
-pub struct RoomShot<'a> { pub stage: &'static str, pub t: f32, pub vp: M4, pub eye: V3, pub basis: [V3; 3], pub focal: (f32, f32), pub near: f32, pub mood: Mood, pub lamps: &'a [Lamp], pub mv: &'a Moving, pub pic_mb: &'a MB, pub pics: &'a [Pic], pub parts: &'a [(&'static str, M4)], pub drift: f32, pub blur: f32, pub dust: [f32; 4] }
+pub struct RoomShot<'a> { pub stage: &'static str, pub t: f32, /// 1 on the music's beat, falling to 0 before the next
+    pub beat: f32, pub vp: M4, pub eye: V3, pub basis: [V3; 3], pub focal: (f32, f32), pub near: f32, pub mood: Mood, pub lamps: &'a [Lamp], pub mv: &'a Moving, pub pic_mb: &'a MB, pub pics: &'a [Pic], pub parts: &'a [(&'static str, M4)], pub drift: f32, pub blur: f32, pub dust: [f32; 4] }
 
 struct DynMesh { vao: glow::VertexArray, vbo: glow::Buffer, count: i32, cap: usize }
 struct Built { id: &'static str, o: Option<Mesh>, roof: Option<Mesh>, floor: Option<Mesh>, glass: Option<Mesh>, glow: Option<Mesh>, beam: Option<Mesh>, tex: Vec<(Mesh, f32, f32, [f32; 4], f32, u8)>, atlas: Img, atlas_t: glow::Texture, lamps: Vec<Lamp>, mood: Mood, fans: Vec<Fan>, shadow: Option<(glow::Framebuffer, glow::Texture, M4)>, parts: Vec<(&'static str, Mesh)>, shade: Option<Mesh>, last: f32 }
@@ -449,7 +450,7 @@ impl Set3D {
     }
     /// Walk about inside a set. The finished colours are left in a texture for the caller's own effects.
     pub fn room(&mut self, c: &mut Ctx, r: &RoomShot) -> Option<(glow::Texture, i32, i32)> {
-        self.ensure_bufs(c)?; let si = self.ensure_stage(c, r.stage, r.t)?; c.flush(); let gl = self.gl.clone(); let beat = beat(r.t);
+        self.ensure_bufs(c)?; let si = self.ensure_stage(c, r.stage, r.t)?; c.flush(); let gl = self.gl.clone(); let beat = r.beat;
         let none = MB::default(); self.last_mood = r.mood;
         for (d, m) in [(&mut self.dyn_o, &r.mv.o), (&mut self.dyn_glass, &r.mv.glass), (&mut self.dyn_glow, &r.mv.glow), (&mut self.dyn_beam, &r.mv.beam), (&mut self.dyn_pics, r.pic_mb), (&mut self.dyn_fans, &none), (&mut self.dyn_act, &none)] { fill_dyn(&gl, d, m); }
         let mut lamps: Vec<Lamp> = r.lamps.iter().chain(&r.mv.lamps).map(|l| live(l, r.t, beat)).filter(|l| l.k > 0.004).collect();

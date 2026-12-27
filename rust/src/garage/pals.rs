@@ -16,8 +16,8 @@ use crate::set3d::{Moving, V3};
 
 // ================================================================ finding a way round the furniture
 /// Places to walk between, and which ones connect. 0 is out on the street.
-const NODE: [(f32, f32); 19] = [(-1.0, -18.4), (-1.2, -9.6), (-1.4, -5.2), (-4.6, -3.2), (-5.2, -0.6), (-3.7, 2.0), (-3.6, 4.9), (-1.2, 4.5), (1.2, 4.7), (0.0, 5.7), (3.7, 4.7), (4.9, 2.1), (6.4, 0.4), (6.4, -1.7), (-7.2, -4.6), (-6.4, 4.75), (0.0, -1.35), (-5.0, -11.7), (2.2, -11.2)];
-const LINK: [(usize, usize); 22] = [(0, 1), (1, 2), (1, 17), (1, 18), (2, 3), (3, 4), (3, 14), (4, 5), (5, 6), (6, 7), (7, 8), (7, 9), (8, 9), (8, 10), (10, 11), (11, 12), (12, 13), (4, 16), (16, 12), (6, 15), (0, 17), (17, 18)];
+const NODE: [(f32, f32); 19] = [(-1.0, -18.4), (-1.2, -9.6), (-1.4, -5.2), (-4.6, -3.2), (-5.2, -0.6), (-3.7, 2.0), (-3.6, 4.9), (-1.2, 4.5), (1.2, 4.7), (0.0, 5.7), (3.7, 4.7), (4.9, 2.1), (6.4, 0.4), (6.4, -1.7), (-7.2, -4.6), (-6.4, 4.75), (0.0, -1.35), (-5.8, -11.1), (2.2, -11.2)];
+const LINK: [(usize, usize); 21] = [(0, 1), (1, 2), (1, 17), (1, 18), (2, 3), (3, 4), (3, 14), (4, 5), (5, 6), (6, 7), (7, 8), (7, 9), (8, 9), (8, 10), (10, 11), (11, 12), (12, 13), (4, 16), (16, 12), (6, 15), (17, 18)];
 fn near(x: f32, z: f32) -> usize { (0..NODE.len()).min_by(|&a, &b| ((NODE[a].0 - x).hypot(NODE[a].1 - z)).total_cmp(&(NODE[b].0 - x).hypot(NODE[b].1 - z))).unwrap_or(0) }
 fn route(a: usize, b: usize) -> VecDeque<usize> {
     let mut from = [usize::MAX; NODE.len()]; from[a] = a; let mut q = VecDeque::from([a]); while let Some(n) = q.pop_front() { if n == b { break; } for (i, j) in LINK { for (p, r) in [(i, j), (j, i)] { if p == n && from[r] == usize::MAX { from[r] = n; q.push_back(r); } } } }
@@ -76,7 +76,7 @@ impl Dog {
         for (p, k) in &self.hearts { if *k > 0.0 { let a = (1.0 - k / 1.5) * 1.8; let r = 0.045; for (dx, dy, s) in [(-0.025f32, 0.02f32, 1.0f32), (0.025, 0.02, 1.0), (0.0, -0.012, 0.9)] { let e = (you[0] - p[0]).atan2(you[2] - p[2]); orb(&mut mv.glow, [p[0] + e.cos() * dx, p[1] + dy, p[2] - e.sin() * dx], r * s, [1.0, 0.2, 0.4], a); } } }
     }
     /// The ball in your hand, in front of the camera.
-    pub fn in_hand(&self, parts: &mut Vec<(&'static str, M4)>, c: &Cam, t: f32) { if !self.hand { return; } let (s, k) = c.yaw.sin_cos(); let d = c.dir(); let (r, f, u) = (0.22, 0.46, -0.17 + (t * 2.0).sin() * 0.006); parts.push(("toy", pose([c.e[0] + d[0] * f + k * r, c.e[1] + d[1] * f + u, c.e[2] + d[2] * f + s * r], 0.0, 0.3, 0.0))); }
+    pub fn in_hand(&self, parts: &mut Vec<(&'static str, M4)>, c: &Cam, t: f32) { if !self.hand { return; } let (s, k) = c.yaw.sin_cos(); let d = c.dir(); let (r, f, u) = (0.30, 0.62, -0.25 + (t * 2.0).sin() * 0.006); parts.push(("toy", pose([c.e[0] + d[0] * f + k * r, c.e[1] + d[1] * f + u, c.e[2] + d[2] * f + s * r], 0.0, 0.3, 0.0))); }
 }
 
 // ================================================================ guests
@@ -132,3 +132,24 @@ impl Pals {
     }
 }
 const _: f32 = TAU;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::garage::{book::Book, fun::Pad};
+    const DT: f32 = 1.0 / 60.0;
+    fn run(p: &mut Pals, b: &mut Book, you: &Cam, mood: usize, secs: f32, each: &mut dyn FnMut(&Pals)) { let pad = Pad::default(); let w = room::colliders(); for i in 0..(secs / DT) as i32 { let mut x = Cx { t: i as f32 * DT, pad: &pad, book: b, out: vec![], drunk: 0.0 }; p.step(&mut x, you, &w, mood, 1.0, None, false, DT); each(p); } }
+    #[test]
+    fn every_spot_can_be_reached() { for s in SPOTS { let r = route(0, s); assert!(r.len() > 1 && r.back() == Some(&s), "no way to {s}"); } }
+    #[test]
+    fn nobody_walks_through_the_furniture() { let w = room::colliders(); for (a, b) in LINK { for i in 0..=40 { let k = i as f32 / 40.0; let (x, z) = (NODE[a].0 + (NODE[b].0 - NODE[a].0) * k, NODE[a].1 + (NODE[b].1 - NODE[a].1) * k); assert!(!w.iter().any(|c| x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1), "{a}-{b} runs into something at {x:.1} {z:.1}"); } } }
+    #[test]
+    fn a_party_fills_up() { crate::gfx::seed_rng(5); let mut p = Pals::default(); let mut b = Book::default(); let you = Cam { e: [0.0, 1.65, 5.0], yaw: 0.0, pitch: 0.0, fov: 70.0 }; run(&mut p, &mut b, &you, 1, 90.0, &mut |_| {}); assert!(p.count() >= 5, "only {} came", p.count()); assert!(b.has(14)); run(&mut p, &mut b, &you, 0, 150.0, &mut |_| {}); assert!(p.count() <= 2, "{} never went home", p.count()); }
+    #[test]
+    fn veto_brings_the_ball_back() {
+        crate::gfx::seed_rng(9); let mut b = Book::default(); let pad = Pad::default();
+        for yaw in [0.3f32, 1.4, -1.2, 3.0] { let mut p = Pals::default(); let you = Cam { e: [5.6, 1.65, 3.6], yaw, pitch: 0.05, fov: 70.0 }; { let mut x = Cx { t: 0.0, pad: &pad, book: &mut b, out: vec![], drunk: 0.0 }; p.dog.pick_up(&mut x); } assert!(p.dog.hand); p.dog.throw(&you); run(&mut p, &mut b, &you, 0, 30.0, &mut |_| {}); assert_eq!(p.dog.fetched, 1.0, "yaw {yaw}"); assert!(p.dog.ball().is_some()); let q = p.dog.ball; assert!((q[0] - you.e[0]).hypot(q[2] - you.e[2]) < 5.0, "left at {q:?}"); }
+    }
+    #[test]
+    fn the_dog_stays_out_of_the_furniture() { crate::gfx::seed_rng(3); let mut p = Pals::default(); let mut b = Book::default(); let you = Cam { e: [-4.0, 1.65, 5.0], yaw: 0.0, pitch: 0.0, fov: 70.0 }; let w = room::colliders(); run(&mut p, &mut b, &you, 0, 240.0, &mut |p| { let q = p.dog.p; assert!(!w.iter().any(|c| q[0] > c.x0 + 0.05 && q[0] < c.x1 - 0.05 && q[2] > c.z0 + 0.05 && q[2] < c.z1 - 0.05), "dog inside something at {q:?}"); }); }
+}

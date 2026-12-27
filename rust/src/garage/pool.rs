@@ -106,3 +106,21 @@ impl Pool {
 }
 /// Turn about an axis.
 fn spin(a: V3, t: f32) -> M4 { let (s, c) = t.sin_cos(); let k = 1.0 - c; let [x, y, z] = a; [c + x * x * k, y * x * k + z * s, z * x * k - y * s, 0.0, x * y * k - z * s, c + y * y * k, z * y * k + x * s, 0.0, x * z * k + y * s, y * z * k - x * s, c + z * z * k, 0.0, 0.0, 0.0, 0.0, 1.0] }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::garage::{book::Book, fun::Pad};
+    #[test]
+    fn balls_stay_on_the_table_until_it_is_clear() {
+        crate::gfx::seed_rng(21); let mut p = Pool::default(); let mut b = Book::default(); let (mut shots, mut done) = (0, false);
+        for shot in 0..400 {
+            if p.over { done = true; break; } shots = shot; // aim at the nearest ball, a little off, full power
+            if !p.balls[0].on { let pad = Pad::default(); let mut x = Cx { t: 0.0, pad: &pad, book: &mut b, out: vec![], drunk: 0.0 }; p.step(&mut x, 1.0 / 60.0, true); }
+            let c = p.balls[0]; if let Some(n) = p.balls[1..].iter().filter(|q| q.on).min_by(|a, e| (a.x - c.x).hypot(a.z - c.z).total_cmp(&(e.x - c.x).hypot(e.z - c.z))) { p.aim = (n.z - c.z).atan2(n.x - c.x) + (crate::gfx::rnd() - 0.5) * 0.06; }
+            for i in 0..3000 { let pad = Pad { held: i < 40, ..Default::default() }; let mut x = Cx { t: 0.0, pad: &pad, book: &mut b, out: vec![], drunk: 0.0 }; p.step(&mut x, 1.0 / 60.0, true); for q in p.balls.iter().filter(|q| q.on) { assert!(q.x.abs() < POOL.2 + 0.06 && q.z.abs() < POOL.3 + 0.06 && q.x.is_finite(), "a ball left the table"); } if i > 41 && !p.moving { break; } }
+            assert!(!p.moving, "the balls never stop");
+        }
+        assert!(done, "never cleared in {shots}"); assert!(b.has(0) && b.best("pool") > 0.0);
+    }
+}
