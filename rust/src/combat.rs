@@ -69,7 +69,9 @@ impl Game {
                 let mut max_t = f.last_hist_t;
                 for ev in hist {
                     if ev.t > max_t { max_t = ev.t; }
-                    if let Some(b) = buf_of(ev.a) { f.buf[b as usize] = Some(snap); }
+                    // directions as they were when the button went down (or still are)
+                    let at = BufE { t: now, dn: snap.dn || ev.with(A::Down), fw: ev.with(fk) && !ev.with(bk), bk: ev.with(bk) && !ev.with(fk), blk: snap.blk || ev.with(A::Block) };
+                    if let Some(b) = buf_of(ev.a) { f.buf[b as usize] = Some(at); }
                     if ev.a == A::Block {
                         if ev.t - f.block_tap_t < 0.4 { f.parry_lock = ev.t + 0.4; }
                         f.block_tap_t = ev.t;
@@ -107,6 +109,7 @@ impl Game {
                 if punch { return "heavy"; }
                 return if o.state == "down" && !o.otg_used && (o.x - f.x).abs() < 200.0 { "stomp" } else { "sweep" };
             }
+            if f.run && b.fw { return if punch { "shoulder" } else { "slide" }; } // straight out of a run
             if b.fw { return if punch { "fpunch" } else { "axe" }; }
             if b.bk { return if punch { "bpunch" } else { "roundhouse" }; }
         }
@@ -121,6 +124,7 @@ impl Game {
         let (mut spirit, mut ghost) = (false, false);
         {
             let f = &mut self.fs[fi];
+            f.sdt = dt;
             f.state_t += if is_atk_state(f.state) { dt * m.atk } else { dt };
             f.sz += (m.size - f.sz) * (dt * 5.0).min(1.0);
             f.invul_t = (f.invul_t - dt).max(0.0);
@@ -161,7 +165,7 @@ impl Game {
         match st {
             "idle" | "walk" | "crouch" | "block" | "crouchBlock" => self.do_free(fi),
             "jump" => self.do_air_free(fi, dt),
-            "land" => { if self.fs[fi].state_t >= self.fs[fi].land_t { self.to_idle(fi); } }
+            "land" => { let f = &self.fs[fi]; if f.state_t >= f.land_t || (f.input_on && f.state_t >= f.land_t * 0.4 && self.cdown(fi, A::Block)) { self.to_idle(fi); } }
             "airdash" => self.do_air_dash(fi),
             "charge" => self.do_charge(fi, dt),
             "special" => self.do_special(fi, dt),
@@ -265,7 +269,7 @@ impl Game {
         let x = self.fs[fi].x;
         if st == "jump" || st == "airdash" || atk(st).map(|d| d.aerial).unwrap_or(false) {
             self.set_st(fi, "land");
-            self.fs[fi].land_t = if st == "dive" { 0.2 } else if st == "jump" { 0.05 } else { 0.1 };
+            self.fs[fi].land_t = if st == "dive" { 0.16 } else if st == "jump" { 0.035 } else { 0.07 };
             sfx("land"); self.cb.dust(x, floor, 3);
         } else if st == "launched" && self.fs[fi].gb_pending {
             // GROUND BOUNCE (from an air spike): pop back up for one more juggle
@@ -304,7 +308,7 @@ impl Game {
         if !self.fs[fi].on_ground { self.set_st(fi, "jump"); self.fs[fi].air_used = true; return; }
         if self.fs[fi].hp <= 0.0 { self.set_st(fi, "ko"); return; }
         if self.fs[fi].stun_t > 0.0 { self.set_st(fi, "dizzy"); return; }
-        if !self.fs[fi].input_on { if self.fs[fi].state != "idle" { self.set_st(fi, "idle"); } self.fs[fi].vx = 0.0; return; }
+        if !self.fs[fi].input_on { if self.fs[fi].state != "idle" { self.set_st(fi, "idle"); } let f = &mut self.fs[fi]; f.vx = 0.0; f.run = false; return; }
         if self.try_actions(fi) { return; }
         let dn = self.cdown(fi, A::Down);
         if self.cdown(fi, A::Block) {
@@ -316,15 +320,22 @@ impl Game {
         if dn { if self.fs[fi].state != "crouch" { self.set_st(fi, "crouch"); } self.fs[fi].vx = 0.0; return; }
         let mv = self.mv(fi);
         let sp = cmods(&self.fs[fi]).speed;
+        let (v0, dt) = (self.fs[fi].vx, self.fs[fi].sdt);
         if mv != 0.0 {
             if self.fs[fi].state != "walk" { self.set_st(fi, "walk"); }
             let f = &mut self.fs[fi];
             let fwd = mv == f.facing;
             f.walk_dir = if fwd { 1.0 } else { -1.0 };
-            f.vx = mv * WALK * f.stats.speed * sp * if fwd { 1.0 } else { 0.72 };
+            if !fwd { f.run = false; }
+            let top = WALK * f.stats.speed * sp * if !fwd { 0.78 } else if f.run { RUN } else { 1.0 };
+            // steps off at two thirds speed and is at full speed a few frames later; turning round is instant
+            let v = if v0 * mv > 0.0 { v0.abs() } else { 0.0 };
+            f.vx = mv * if v > top { (v - 5200.0 * dt).max(top) } else { (v.max(top * 0.66) + 2600.0 * dt).min(top) };
         } else {
             if self.fs[fi].state != "idle" { self.set_st(fi, "idle"); }
-            self.fs[fi].vx = 0.0;
+            let f = &mut self.fs[fi];
+            f.run = false;
+            f.vx = if v0.abs() < 40.0 { 0.0 } else { v0 * (-24.0 * dt).exp() }; // a short slide to a stop
         }
     }
 
@@ -357,8 +368,9 @@ impl Game {
             let sp = cmods(&self.fs[fi]).speed;
             let f = &mut self.fs[fi];
             let cap = JUMP_VX * f.stats.speed * sp.min(1.3) * 1.05;
-            f.vx = clamp(f.vx + mv * 1100.0 * dt, -cap, cap);
+            f.vx = clamp(f.vx + mv * 1500.0 * dt, -cap, cap);
         }
+        if self.fs[fi].vy > 0.0 && self.cdown(fi, A::Down) { self.fs[fi].vy += 1700.0 * dt; } // hold down to drop faster
         // AIR DASH: double-tap forward/back in the air (once per jump)
         if !self.fs[fi].adash && self.fs[fi].state_t > 0.05 {
             let fd = self.consume(fi, B::DashF);
@@ -423,7 +435,15 @@ impl Game {
             }
         }
         if !back && t >= 0.07 && on && self.try_actions(fi) { return; } // dash straight into an attack
-        if t >= dur + 0.05 { self.to_idle(fi); }
+        // keep holding forward and the dash turns into a run
+        if !back && on && t >= dur * 0.8 && self.mv(fi) == self.fs[fi].facing && !self.cdown(fi, A::Block) && !self.cdown(fi, A::Down) {
+            let v = self.fs[fi].vx;
+            self.set_st(fi, "walk");
+            let f = &mut self.fs[fi];
+            f.run = true; f.walk_dir = 1.0; f.vx = v;
+            return;
+        }
+        if t >= dur + 0.03 || (back && t >= dur * 0.8 && on && self.cdown(fi, A::Block)) { self.to_idle(fi); }
     }
     fn start_taunt(&mut self, fi: usize) {
         self.set_st(fi, "taunt");
@@ -546,6 +566,9 @@ impl Game {
     }
 
     fn do_jump(&mut self, fi: usize) {
+        // jumping after someone you just launched is always the big chase jump, whenever you press it
+        let (gap, chase) = { let (f, o) = (&self.fs[fi], &self.fs[1 - fi]); ((o.x - f.x) * f.facing, f.last_connect && f.combo > 0 && o.state == "launched") };
+        if chase && (-60.0..300.0).contains(&gap) { self.super_jump(fi); return; }
         let mv = self.mv(fi);
         let sp = cmods(&self.fs[fi]).speed;
         self.set_st(fi, "jump");
@@ -554,7 +577,8 @@ impl Game {
         let f = &mut self.fs[fi];
         f.on_ground = false; f.y = floor - 1.0;
         f.vy = JUMP_V;
-        f.vx = mv * JUMP_VX * f.stats.speed * sp.min(1.3);
+        f.vx = mv * JUMP_VX * f.stats.speed * sp.min(1.3) * if f.run { 1.35 } else { 1.0 };
+        f.run = false; f.air_n = 0; f.used = 0;
         f.air_used = false; f.dj = false; f.adash = false; f.jump_tag = None; f.jump_id = jid;
         f.buf[B::Up as usize] = None;
         let x = f.x;
@@ -576,7 +600,7 @@ impl Game {
         let f = &mut self.fs[fi];
         f.on_ground = false; f.y = floor - 1.0;
         f.vy = vy; f.vx = f.facing * 150.0;
-        f.air_used = false; f.dj = false; f.adash = false; f.chain = 0;
+        f.air_used = false; f.dj = false; f.adash = false; f.chain = 0; f.air_n = 0; f.used = 0;
         f.jump_tag = Some("sjump"); f.jump_id = jid; f.act_id = act;
         f.ghost_t = 0.4; f.sj_t = 0.45;
         let (x, y) = (f.x, f.y);
@@ -591,19 +615,38 @@ impl Game {
             if let Some(b) = self.consume(fi, B::Punch) { let m = if b.dn || self.cdown(fi, A::Down) { "spike" } else { "airp" }; self.start_attack(fi, m, 0); return; }
             if let Some(b) = self.consume(fi, B::Kick) { let m = if b.dn || self.cdown(fi, A::Down) { "dive" } else { "air" }; self.start_attack(fi, m, 0); return; }
         }
-        if t >= 0.24 { self.set_st(fi, "jump"); let f = &mut self.fs[fi]; f.vx *= 0.45; f.air_used = false; }
+        if t >= 0.24 { self.set_st(fi, "jump"); let f = &mut self.fs[fi]; f.vx *= 0.45; f.air_used = false; f.air_n = 0; }
     }
 
     // ---------------------------------------------------------------- normals
     pub fn start_attack(&mut self, fi: usize, name: &'static str, chain: i32) {
         let Some(d) = atk(name) else { return };
+        let chained = self.fs[fi].last_connect && self.fs[fi].combo > 0;
+        let from = self.fs[fi].state;
         self.set_st(fi, name);
         let act = self.cb.next_act();
-        let f = &mut self.fs[fi];
+        let (f, o) = pair(&mut self.fs, fi);
+        if !is_atk_state(from) { f.used = 0; }
+        f.used |= move_bit(name);
+        f.run = false; f.lunge = 0.0;
+        // slide into range: a follow-up sticks to someone who is already being hit, an opener only covers the last few inches
+        let gap = (o.x - f.x) * f.facing;
+        if !d.aerial && f.on_ground && o.hp > 0.0 && gap > 0.0 {
+            let short = gap - (d.bx[0] + d.bx[2] * 0.62 + 30.0) * f.sz;
+            if short > 0.0 {
+                if chained && is_victim(o.state) && short < 260.0 { f.lunge = (short / d.s).min(1500.0); }
+                else if short < 70.0 && is_free(o.state) { f.lunge = (short / d.s).min(420.0); }
+            }
+        }
+        // in the air a follow-up drifts to the target's height and side so the chain keeps meeting them
+        if d.aerial && chained && !o.on_ground && !matches!(name, "dive" | "spike") && gap.abs() < 300.0 {
+            f.vx = f.facing * clamp((gap - 75.0) / 0.14, -260.0, 620.0);
+            f.vy += clamp((o.y + 10.0 - f.y) * 5.0, -260.0, 260.0);
+        }
         f.atk = Some(AtkS { name, d, total: d.total(), hit: false, connected: false, ender: false, whoosh: false, charge: 0.0, mh: 1, mh_t: 0.0, id: act });
         f.chain = if name == "punch" { if chain > 0 { chain } else { 1 } } else { 0 };
         f.act_id = act; f.last_connect = false;
-        if d.aerial { f.air_used = true; }
+        if d.aerial { f.air_used = true; f.air_n += 1; }
         if name == "dive" { f.vy = 1250.0; f.vx = f.facing * 620.0; sfx("whiff"); }
     }
 
@@ -612,7 +655,10 @@ impl Game {
         let d = a.d; let t = self.fs[fi].state_t;
         {
             let f = &mut self.fs[fi];
-            if !d.aerial && f.on_ground { f.vx = if d.step != 0.0 && t < d.s + d.a { f.facing * d.step } else { 0.0 }; }
+            if !d.aerial && f.on_ground {
+                let step = if t < d.s + d.a { d.step } else { d.step * 0.35 * (1.0 - (t - d.s - d.a) / d.r.max(0.05) * 1.6).max(0.0) }; // the step eases out instead of stopping dead
+                f.vx = f.facing * if t < d.s { step.max(f.lunge) } else { step };
+            }
             let at = f.atk.as_mut().unwrap();
             if !at.whoosh && t >= d.s {
                 at.whoosh = true; sfx("whiff");
@@ -637,6 +683,17 @@ impl Game {
         }
         let connected = self.fs[fi].atk.as_ref().map(|a| a.connected).unwrap_or(false);
         if connected && t >= d.s && on && self.try_cancel(fi) { return; }
+        // button strings carry on after a miss too, once the swing is over
+        if !connected && !d.aerial && t >= d.s + d.a && on && self.try_flow(fi) { return; }
+        // the tail of the recovery can be left early by blocking, dashing or jumping (sooner if the attack landed)
+        if on && !d.aerial && self.fs[fi].on_ground && t >= d.s + d.a + d.r * if connected { 0.4 } else { 0.62 } {
+            let held_p = st == "punch" && self.cdown(fi, A::Punch);
+            if self.cdown(fi, A::Block) || self.peek(fi, B::DashF).is_some() || self.peek(fi, B::DashB).is_some() || (self.peek(fi, B::Up).is_some() && !held_p) {
+                self.fs[fi].chain = 0;
+                self.to_idle(fi);
+                return;
+            }
+        }
         // still holding the punch button when a lone jab ends -> wind up a HAYMAKER
         if st == "punch" && self.fs[fi].chain <= 1 && self.fs[fi].on_ground && on && t >= a.total - 0.02 && self.cdown(fi, A::Punch) {
             self.set_st(fi, "charge");
@@ -645,7 +702,7 @@ impl Game {
             return;
         }
         if t >= a.total {
-            if d.aerial && !self.fs[fi].on_ground { self.set_st(fi, "jump"); self.fs[fi].air_used = true; return; }
+            if d.aerial && !self.fs[fi].on_ground { self.set_st(fi, "jump"); let f = &mut self.fs[fi]; f.air_used = f.air_n >= 2; return; }
             self.fs[fi].chain = 0;
             self.to_idle(fi);
         }
@@ -672,7 +729,7 @@ impl Game {
                 self.set_st(fi, "jump");
                 let (jid, act) = (self.cb.next_jmp(), self.cb.next_act());
                 let f = &mut self.fs[fi];
-                f.dj = true; f.air_used = false;
+                f.dj = true; f.air_used = false; f.air_n = 0; f.used = 0;
                 f.vy = JUMP_V * 0.8; f.vx = f.facing * 160.0;
                 f.jump_tag = Some("airjump"); f.jump_id = jid; f.act_id = act; f.ghost_t = 0.2;
                 let (x, y) = (f.x, f.y);
@@ -680,51 +737,86 @@ impl Game {
                 return true;
             }
             if let Some(b) = self.peek(fi, B::Punch) {
-                let m = if b.dn || self.cdown(fi, A::Down) { "spike" } else if a.name == "airp" { "airp2" } else { "airp" };
-                if cl.can(m) { self.consume(fi, B::Punch); self.start_attack(fi, m, 0); return true; }
+                let m = if b.dn || self.cdown(fi, A::Down) { "spike" } else { "airp2" };
+                if cl.can(m) && self.fresh(fi, m) { self.consume(fi, B::Punch); self.start_attack(fi, m, 0); return true; }
             }
             if let Some(b) = self.peek(fi, B::Kick) {
-                let m = if b.bk || self.cdown(fi, self.away_key(fi)) { "moonsault" } else if a.name == "air" { "airspin" } else { "air" };
-                if cl.can(m) { self.consume(fi, B::Kick); self.start_attack(fi, m, 0); return true; }
+                let m = if b.bk || self.cdown(fi, self.away_key(fi)) { "moonsault" } else if a.name == "air" || !self.fresh(fi, "air") { "airspin" } else { "air" };
+                if (cl.can(m) || (m == "airspin" && a.name == "airp2")) && self.fresh(fi, m) { self.consume(fi, B::Kick); self.start_attack(fi, m, 0); return true; }
             }
             return false;
         }
         // ---- launcher / string ender + up: SUPER JUMP after them for an air combo
-        if (a.name == "heavy" || a.ender || a.name == "tornado" || a.name == "lowrise") && self.fs[fi].on_ground
-            && self.peek(fi, B::Up).is_some() && self.fs[fi].state_t >= a.d.s + a.d.a * 0.5 {
+        if (a.d.launch != 0.0 || a.ender) && self.fs[fi].on_ground && self.fs[1 - fi].state == "launched"
+            && (self.peek(fi, B::Up).is_some() || self.cdown(fi, A::Up)) && self.fs[fi].state_t >= a.d.s + a.d.a * 0.5 {
             self.consume(fi, B::Up); self.super_jump(fi); return true;
         }
-        // ---- dash cancel: double-tap forward on hit (15 meter) to close in and keep going
-        if self.fs[fi].on_ground && self.peek(fi, B::DashF).is_some() && self.fs[fi].meter >= DASH_CANCEL {
-            self.consume(fi, B::DashF); self.fs[fi].meter -= DASH_CANCEL;
-            let (x, y) = (self.fs[fi].x, self.fs[fi].y);
-            self.cb.pop(x, y - 270.0, "DASH CANCEL", "#7fe9ff"); self.afterimage(fi, 4);
-            self.start_dash(fi, false); return true;
+        // ---- the string itself, or a dash cancel: double-tap forward on hit (15 meter) to close in and keep going
+        if a.d.multi > 0.0 && (a.mh < a.d.hits || !a.hit) && self.fs[fi].state_t < a.d.s + a.d.a { return false; } // let a flurry finish its hits
+        let mut next = None;
+        if let Some(b) = self.peek(fi, B::Punch) { next = self.string_next(fi, a.name, a.ender, true, b).filter(|m| cl.can(m)).map(|m| (m, B::Punch)); }
+        if next.is_none() { if let Some(b) = self.peek(fi, B::Kick) { next = self.string_next(fi, a.name, a.ender, false, b).filter(|m| cl.can(m)).map(|m| (m, B::Kick)); } }
+        if let Some((m, b)) = next { self.consume(fi, B::DashF); self.go_string(fi, a.name, m, b); return true; } // →J →J is a string, not a dash
+        if self.fs[fi].on_ground && self.peek(fi, B::DashF).is_some() && self.dash_cancel(fi, DASH_CANCEL) { return true; }
+        false
+    }
+
+    /// Each move can appear once in a string, so strings branch and build instead of looping.
+    fn fresh(&self, fi: usize, m: &str) -> bool { self.fs[fi].used & move_bit(m) == 0 }
+
+    /// The move a button press continues the current string with (None = that button goes nowhere from here).
+    fn string_next(&self, fi: usize, from: &'static str, ender: bool, punch: bool, b: BufE) -> Option<&'static str> {
+        if ender { return if b.dn && punch { Some("heavy").filter(|m| self.fresh(fi, m)) } else { None }; }
+        let chain = self.fs[fi].chain;
+        let base = self.normal_for(fi, punch, Some(b));
+        if b.dn { // down keeps its own meaning everywhere: launcher and sweep
+            let m = if base == "sweep" && from == "sweep" { "lowrise" } else { base };
+            return Some(m).filter(|m| self.fresh(fi, m));
         }
-        if let Some(b) = self.peek(fi, B::Punch) {
-            let mut m = self.normal_for(fi, true, Some(b));
-            if m == "fpunch" && a.name == "fpunch" { m = "fpunch2"; } // rush string 2nd hit
-            let chain = self.fs[fi].chain;
-            if m == "punch" && a.name == "punch" {
-                if cl.can("punch") && chain < 3 { self.consume(fi, B::Punch); self.start_attack(fi, "punch", chain + 1); return true; }
-                if chain >= 3 { self.consume(fi, B::Punch); self.start_attack(fi, "flurry", 0); return true; } // 4th jab: FLURRY
-            } else if cl.can(m) { self.consume(fi, B::Punch); self.start_attack(fi, m, 0); return true; }
-        }
-        if let Some(b) = self.peek(fi, B::Kick) {
-            let mut m = self.normal_for(fi, false, Some(b));
-            if m == "axe" && a.name == "fpunch2" { m = "rushfin"; } // rush string finisher
-            if m == "kick" && a.name == "kick" { m = "roundhouse"; } // kick, kick -> spinning roundhouse
-            if (m == "kick" || m == "roundhouse") && a.name == "roundhouse" { m = "tornado"; } // third kick -> TORNADO
-            if m == "sweep" && a.name == "sweep" { m = "lowrise"; } // sweep, sweep -> LOW RISE
-            if cl.can(m) {
-                let ender = m == "kick" && a.name == "punch" && self.fs[fi].chain >= 2; // punch, punch, kick string ender
-                self.consume(fi, B::Kick);
-                self.start_attack(fi, m, 0);
-                if let Some(at) = self.fs[fi].atk.as_mut() { at.ender = ender; }
-                return true;
-            }
+        let m = match (from, punch) {
+            ("punch", true) if base == "punch" => { return Some(if chain < 3 { "punch" } else { "flurry" }); } // J J J, 4th jab: FLURRY
+            ("flurry", true) => "cannon",                      // ... and once more: DOUBLE PALM into the wall
+            ("fpunch", true) => if b.bk { "punch" } else { "fpunch2" }, // rush string, forward held or not
+            ("fpunch2", true) => "backfist",
+            ("fpunch2", false) => if b.bk { "roundhouse" } else { "rushfin" },
+            ("kick", true) if base == "punch" => "elbow",      // K J elbow, K again: rising knee
+            ("elbow", false) => if base == "roundhouse" { "roundhouse" } else { "knee" },
+            ("elbow", true) => "heavy",
+            ("kick", false) => if base == "axe" { "axe" } else { "roundhouse" }, // K K spinning roundhouse
+            ("roundhouse", false) => "tornado",                // K K K tornado
+            _ => base,
+        };
+        if self.fresh(fi, m) { return Some(m); }
+        // already used: fall through to the next step up so the button still does something
+        let up: &[&'static str] = if punch { &["fpunch", "fpunch2", "heavy"] } else { &["roundhouse", "axe"] };
+        up.iter().copied().find(|m| *m != from && self.fresh(fi, m))
+    }
+    fn go_string(&mut self, fi: usize, from: &'static str, m: &'static str, b: B) {
+        self.consume(fi, b);
+        let chain = self.fs[fi].chain;
+        let ender = m == "kick" && from == "punch" && chain >= 2; // punch, punch, kick string ender
+        self.start_attack(fi, m, if m == "punch" && from == "punch" { chain + 1 } else { 0 });
+        if let Some(at) = self.fs[fi].atk.as_mut() { at.ender = ender; }
+    }
+    /// A string that missed: only its own next button works, and only once the swing has passed.
+    fn try_flow(&mut self, fi: usize) -> bool {
+        let Some(a) = self.fs[fi].atk.clone() else { return false };
+        for (b, punch) in [(B::Punch, true), (B::Kick, false)] {
+            let Some(e) = self.peek(fi, b) else { continue };
+            let Some(m) = self.string_next(fi, a.name, a.ender, punch, e) else { continue };
+            if flows_on_whiff(a.name, m) { self.go_string(fi, a.name, m, b); return true; }
         }
         false
+    }
+    fn dash_cancel(&mut self, fi: usize, cost: f32) -> bool {
+        let f = &mut self.fs[fi];
+        if f.meter < cost || f.dcs >= DASH_CANCELS { return false; }
+        f.meter -= cost; f.dcs += 1; f.used = 0;
+        let (x, y) = (f.x, f.y);
+        self.consume(fi, B::DashF);
+        self.cb.pop(x, y - 270.0, "DASH CANCEL", "#7fe9ff"); self.afterimage(fi, 4);
+        self.start_dash(fi, false);
+        true
     }
 
     /// HAYMAKER wind-up: release punch to throw it. Damage scales with charge; a full charge breaks guard.
@@ -934,6 +1026,19 @@ impl Game {
             }
         };
         let _ = dt;
+        // a special that lands (or a projectile that is away) can go straight into the super, or be dash-cancelled for 25 meter
+        let busy = s.grabbed && !s.thrown;
+        if self.fs[fi].state == "special" && self.fs[fi].on_ground && self.fs[fi].input_on && !busy && !s.blocked && (s.hit || s.fired) {
+            if self.fs[fi].meter >= 100.0 && self.peek(fi, B::Super).is_some() {
+                self.consume(fi, B::Super); self.fs[fi].alpha = 1.0;
+                if self.start_super(fi) {
+                    let (x, y) = (self.fs[fi].x, self.fs[fi].y);
+                    self.cb.pop(x, y - 250.0, "SUPER CANCEL", "#ffd34d");
+                    return;
+                }
+            }
+            if s.hit && self.peek(fi, B::DashF).is_some() && self.dash_cancel(fi, DASH_CANCEL + 10.0) { return; }
+        }
         if end || self.fs[fi].state != "special" { if self.fs[fi].state == "special" { self.end_special(fi); } return; }
         self.fs[fi].sp = Some(s);
     }
@@ -1310,6 +1415,14 @@ impl Game {
         v.hp = (v.hp - dmg).max(0.0); v.taken += dmg; a.dealt += dmg;
         if ma.steal > 0.0 && a.hp > 0.0 { a.hp = a.max_hp.min(a.hp + dmg * ma.steal); }
         a.combo += 1;
+        a.combo_dmg += dmg;
+        { // style: variety is worth more than repetition
+            let bit = move_bit(a.state);
+            a.style += if a.seen & bit == 0 { 17.0 } else { 4.0 } + if !v.on_ground { 4.0 } else { 0.0 } + if p.fixed.is_some() { 14.0 } else { 0.0 } + if counter { 10.0 } else { 0.0 };
+            a.seen |= bit;
+        }
+        // long combos wear off: hit-stun shrinks from the 9th hit on
+        if a.combo > 8 && !p.hold { p.hs *= (1.0 - 0.05 * (a.combo - 8) as f32).max(0.5); }
         if a.combo >= 5 && a.combo % 5 == 0 { // combo milestone callout
             const W5: [&str; 5] = ["NICE!", "BRUTAL!", "UNREAL!", "LEGENDARY!", "ASCENDED!"];
             cb.milestone = Some(Milestone { n: a.combo, t: 0.0, word: W5[((a.combo / 5 - 1) as usize).min(4)], side: a.side });
@@ -1604,6 +1717,7 @@ impl Game {
         // super freeze: only the caster animates
         if self.cb.freeze_t > 0.0 {
             self.cb.freeze_t -= rdt;
+            for f in &mut self.fs { f.hold_buffer(rdt); }
             if let Some(o) = self.cb.super_owner {
                 let ft = self.cb.freeze_t;
                 let f = &mut self.fs[o];
@@ -1633,7 +1747,13 @@ impl Game {
         self.update_fx(dt);
         let floor = self.floor_y;
         for i in 0..2 {
-            if !is_victim(self.fs[i].state) { self.fs[1 - i].combo = 0; self.fs[i].otg_used = false; } // victim recovered -> combo ends
+            if !is_victim(self.fs[i].state) { // victim recovered -> combo ends
+                self.fs[i].otg_used = false;
+                let now = self.cb.time;
+                let a = &mut self.fs[1 - i];
+                if a.combo >= 3 { self.cb.ended[1 - i] = Some(ComboEnd { n: a.combo, dmg: a.combo_dmg, style: a.style, at: now }); }
+                a.combo = 0; a.combo_dmg = 0.0; a.style = 0.0; a.seen = 0; a.dcs = 0;
+            }
             self.fs[i].sanitize(floor);
         }
         if let Some(o) = self.cb.super_owner { if self.fs[o].state != "super" { self.end_super_fx(); } }
@@ -1641,6 +1761,7 @@ impl Game {
 
     pub fn combat_reset_round(&mut self) {
         let cb = &mut self.cb;
+        cb.ended = [None; 2];
         cb.cutin = None; cb.milestone = None; cb.edge_t = 0.0;
         cb.projs.clear(); cb.fx.clear(); cb.freeze_t = 0.0; cb.super_owner = None; cb.dim = 0.0; cb.dim_target = 0.0; cb.slow_t = 0.0;
         let (t, floor) = (self.t, self.floor_y);
@@ -1696,7 +1817,15 @@ impl Game {
         // stronger opponents go for the new routes: launcher > super jump > air chain, spike, rush string
         if l >= 3 && rnd() < 0.12 + 0.4 * k {
             let q = rnd();
-            if rnd() < 0.35 { return if rnd() < 0.5 { vec!["punch", "punch", "punch", "punch"] } else { vec!["kick", "kick", "kick", "up", "punch", "kick"] }; }
+            if rnd() < 0.5 {
+                return match (rnd() * 5.0) as i32 {
+                    0 => vec!["punch", "punch", "punch", "punch", "punch"],
+                    1 => vec!["kick", "kick", "kick", "up", "punch", "kick"],
+                    2 => vec!["kick", "punch", "kick", "up", "punch", "punch", "kick"],
+                    3 => vec!["fpunch", "fpunch", "fpunch"],
+                    _ => vec!["punch", "kick", "punch", "kick"],
+                };
+            }
             return if q < 0.4 { vec!["heavy", "up", "punch", "punch", "kick", "kick"] }
                 else if q < 0.7 { vec!["heavy", "up", "punch", "punch", "dpunch"] }
                 else { vec!["fpunch", "fpunch", "fkick"] };

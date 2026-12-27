@@ -345,7 +345,7 @@ impl Game {
         self.net_tick(dt);
         if self.net_owns() { self.net_update(dt); } else { self.ui_update(dt); }
         if self.state == "fight" && !self.paused {
-            if self.hitstop > 0.0 { self.hitstop -= dt; } else { self.update_fight(dt); }
+            if self.hitstop > 0.0 { self.hitstop -= dt; for f in &mut self.fs { f.hold_buffer(dt); } } else { self.update_fight(dt); }
             self.cam.shake = (self.cam.shake - dt * 40.0).max(0.0);
             self.cam.zoom += (self.cam.zoom_target - self.cam.zoom) * (dt * 5.0).min(1.0);
         } else if self.state != "fight" {

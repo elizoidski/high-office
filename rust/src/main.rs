@@ -19,6 +19,8 @@ mod roster;
 mod stage;
 mod stash;
 mod ui;
+#[cfg(test)]
+mod tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop;
 #[cfg(target_arch = "wasm32")]

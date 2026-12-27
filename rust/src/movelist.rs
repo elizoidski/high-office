@@ -8,6 +8,7 @@ use crate::input::A;
 
 const MAX_TAGS: usize = 6;
 const FD: &str = "Bungee";
+const ROW_H: f32 = 21.5;
 
 #[derive(Clone)]
 pub struct Mv { pub id: &'static str, pub name: String, pub parts: Vec<(Vec<&'static str>, &'static str)> }
@@ -33,6 +34,9 @@ fn base() -> Vec<Cat> {
             mv!("jumpin", "Jump-in", [(["↑", "J"], "airp"), (["K"], "air")]),
             mv!("dive", "Dive Kick", [(["↑", "↓", "K"], "dive")]),
             mv!("flurry", "Gatling Flurry", [(["J"], "punch"), (["J"], "punch"), (["J"], "punch"), (["J"], "flurry")]),
+            mv!("cannon", "Double Palm (wall bounce)", [(["J"], "punch"), (["J"], "punch"), (["J"], "punch"), (["J"], "flurry"), (["J"], "cannon")]),
+            mv!("roller", "High Roller (launches)", [(["K"], "kick"), (["J"], "elbow"), (["K"], "knee")]),
+            mv!("backfist", "Spinning Backfist", [(["→", "J"], "fpunch"), (["→", "J"], "fpunch2"), (["→", "J"], "backfist")]),
             mv!("tornado", "Tornado (launches)", [(["K"], "kick"), (["K"], "roundhouse"), (["K"], "tornado")]),
             mv!("lowrise", "Low Rise (low launch)", [(["↓", "K"], "sweep"), (["↓", "K"], "lowrise")]),
         ] },
@@ -53,6 +57,8 @@ fn base() -> Vec<Cat> {
         ] },
         Cat { cat: "COMBOS", list: vec![
             mv!("juggle", "Launch & Juggle", [(["↓", "J"], "heavy"), (["↑", "J"], "airp"), (["K"], "air")]),
+            mv!("rollersky", "High Roller to the Sky", [(["K"], "kick"), (["J"], "elbow"), (["K"], "knee"), (["↑"], "sjump"), (["J"], "airp"), (["J"], "airp2"), (["K"], "air"), (["K"], "airspin")]),
+            mv!("supcancel", "Special into Super", [(["J"], "punch"), (["U"], "sp0"), (["I"], "super")]),
             mv!("cancel", "Special Cancel", [(["J"], "punch"), (["J"], "punch"), (["U"], "sp0")]),
             mv!("closesup", "Closer into Super", [(["J"], "punch"), (["J"], "punch"), (["K"], "kick"), (["I"], "super")]),
             mv!("spinsp", "Spin into Special", [(["K"], "kick"), (["K"], "roundhouse"), (["↓", "U"], "sp1")]),
@@ -251,7 +257,7 @@ impl Game {
         let mut y = 112.0; let mut i = 0; let mut hit = None;
         for cat in &self.ml_columns()[c] {
             y += 24.0;
-            for m in &cat.list { if (py - y).abs() < 11.0 { hit = Some((m.clone(), i)); } y += 23.0; i += 1; }
+            for m in &cat.list { if (py - y).abs() < 10.5 { hit = Some((m.clone(), i)); } y += ROW_H; i += 1; }
             y += 6.0;
         }
         if let Some((m, i)) = hit { self.ml.col = c; self.ml.row = i; self.ml_toggle(&m); }
@@ -305,7 +311,7 @@ impl Game {
                 for m in list {
                     let on = ci == col && i == row;
                     let tagged = tags.iter().any(|t| t == m.id);
-                    if on { c.fill_style("rgba(245,196,0,0.95)"); c.fill_rect(x0, y - 11.0, 590.0, 22.0); }
+                    if on { c.fill_style("rgba(245,196,0,0.95)"); c.fill_rect(x0, y - 10.5, 590.0, 21.0); }
                     c.font("16px Bungee"); c.text_align("left");
                     c.fill_style(if tagged { if on { "#7a5a00" } else { "#f5c400" } } else if on { "#12141a" } else { "#4a4f58" });
                     c.fill_text(if tagged { "★" } else { "☆" }, x0 + 8.0, y + 1.0);
@@ -313,7 +319,7 @@ impl Game {
                     c.fill_text(&m.name, x0 + 34.0, y + 1.0);
                     let h = fit_h(c, m, 18.0, 332.0);
                     parts_row(c, m, x0 + 250.0, y + 1.0, h, 0, false);
-                    y += 23.0; i += 1;
+                    y += ROW_H; i += 1;
                 }
                 y += 6.0;
             }
