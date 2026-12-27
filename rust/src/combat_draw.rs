@@ -43,13 +43,13 @@ const SLASH: [(&str, [f32; 4]); 14] = [("kick", [-0.9, 0.5, 125.0, 130.0]), ("ro
 fn is_thrust(s: &str) -> bool { matches!(s, "shoulder" | "flurry" | "punch" | "fpunch" | "fpunch2" | "bpunch" | "airp" | "airp2" | "haymaker" | "heavy") }
 
 impl Game {
-    fn draw_shadow(&self, c: &mut Ctx, f: &Fighter) {
+    fn draw_shadow(&self, c: &mut Ctx, f: &Fighter, k0: f32) {
         let fl = self.floor_y;
         let h = (fl - f.y).max(0.0);
         let s = clamp(1.0 - h / 520.0, 0.35, 1.0);
         let lying = matches!(f.state, "ko" | "down" | "greenout") && f.on_ground;
         let k = f.sz;
-        c.fill_style(rgba(0.0, 0.0, 0.0, 0.42 * s * clamp(f.alpha, 0.2, 1.0)));
+        c.fill_style(rgba(0.0, 0.0, 0.0, k0 * s * clamp(f.alpha, 0.2, 1.0)));
         c.begin_path();
         c.ellipse(f.x, fl + 3.0, (if lying { 110.0 } else { 62.0 * s }) * k, 13.0 * s * k, 0.0, 0.0, TAU, false);
         c.fill();
@@ -608,20 +608,20 @@ impl Game {
         c.restore();
     }
 
-    pub fn draw_fighter_full(&mut self, c: &mut Ctx, fi: usize) {
+    /// Both fighters, just their bodies: the layer the 3D stage lights.
+    pub fn draw_bodies(&mut self, c: &mut Ctx) { for i in if self.cb.super_owner == Some(1) { [0, 1] } else { [1, 0] } { self.draw_body(c, i); } }
+    fn draw_behind(&self, c: &mut Ctx, fi: usize) { let f = &self.fs[fi]; self.draw_power_aura(c, f); self.draw_aura(c, fi); self.draw_speed_lines(c, f); self.draw_buff_fx(c, f); }
+    fn draw_over(&self, c: &mut Ctx, fi: usize) { let f = &self.fs[fi]; self.draw_slash(c, fi); self.draw_charge(c, f); self.draw_armor(c, f); self.draw_shield(c, f); }
+    fn draw_body(&mut self, c: &mut Ctx, fi: usize) {
         let mut rig = std::mem::take(&mut self.rigs[fi]);
         self.draw_with_rig(c, fi, &mut rig);
         self.rigs[fi] = rig;
     }
     fn draw_with_rig(&self, c: &mut Ctx, fi: usize, rig: &mut crate::anim::Rig) {
         let f = &self.fs[fi];
-        self.draw_power_aura(c, f);
-        self.draw_aura(c, fi);
-        self.draw_speed_lines(c, f);
-        self.draw_buff_fx(c, f);
         let (pn, pt) = f.pose(if self.fight_phase == "intro" { Some(self.phase_t) } else { None });
         let mut o = DrawOpts {
-            flash: clamp(f.flash_t / 0.14, 0.0, 1.0),
+            flash: clamp(f.flash_t / 0.14, 0.0, 1.0) * 0.72,
             alpha: clamp(f.alpha, 0.0, 1.0) * if has_buff(f, "shrooms") { 0.82 + 0.12 * (self.cb.time * 5.0).sin() } else { 1.0 },
             green: if f.state == "greenout" { 1.0 } else { clamp((f.high - 50.0) / 50.0, 0.0, 1.0) * 0.22 },
             item: f.stash_item,
@@ -650,10 +650,6 @@ impl Game {
             draw_rigged(c, f.def, rig, pn, pt, f.act_id, dt, self.t, f.x + rattle, f.y, f.sz, f.facing, look, &o);
             c.restore();
         }
-        self.draw_slash(c, fi);
-        self.draw_charge(c, f);
-        self.draw_armor(c, f);
-        self.draw_shield(c, f);
     }
 
     fn draw_debug(&self, c: &mut Ctx) {
@@ -696,7 +692,8 @@ impl Game {
     }
 
     /// world layer (inside the camera transform)
-    pub fn combat_draw_world(&mut self, c: &mut Ctx) {
+    /// `lit`: the fighters already drawn and lit by the 3D stage, as a full-screen picture.
+    pub fn combat_draw_world(&mut self, c: &mut Ctx, lit: Option<Img>) {
         if self.fs.len() < 2 { return; }
         c.save();
         // super dimming (behind fighters, over the stage)
@@ -707,17 +704,21 @@ impl Game {
         for p in &self.cb.projs { if p.kind == "summon" { self.draw_summon_mark(c, p); } }
         for x in &self.cb.fx { if matches!(x.k, FxK::Ring { .. } | FxK::Dust { .. }) { self.draw_fx(c, x); } }
         self.draw_air_focus(c, 0); self.draw_air_focus(c, 1);
-        self.draw_shadow(c, &self.fs[1]); self.draw_shadow(c, &self.fs[0]);
+        let k = if lit.is_some() { 0.24 } else { 0.42 }; // the 3D stage already casts real shadows
+        self.draw_shadow(c, &self.fs[1], k); self.draw_shadow(c, &self.fs[0], k);
         for x in &self.cb.fx { if matches!(x.k, FxK::Ghost { .. }) { self.draw_fx(c, x); } }
         let order = if self.cb.super_owner == Some(1) { [0, 1] } else { [1, 0] };
-        self.draw_fighter_full(c, order[0]);
-        self.draw_fighter_full(c, order[1]);
+        if let Some(img) = lit {
+            for i in order { self.draw_behind(c, i); }
+            c.save(); c.reset_transform(); c.draw_image_wh(img, 0.0, 0.0, self.w, self.h); c.restore();
+            for i in order { self.draw_over(c, i); }
+        } else { for i in order { self.draw_behind(c, i); self.draw_body(c, i); self.draw_over(c, i); } }
         self.draw_beam(c, &self.fs[1]); self.draw_beam(c, &self.fs[0]);
         for p in &self.cb.projs { self.draw_proj(c, p); }
         for x in &self.cb.fx { if matches!(x.k, FxK::Spark { .. } | FxK::Star { .. } | FxK::Lines { .. }) { self.draw_fx(c, x); } }
         for x in &self.cb.fx { if matches!(x.k, FxK::Pop { .. }) { self.draw_fx(c, x); } }
         for x in &self.cb.fx { if matches!(x.k, FxK::Burst { .. }) { self.draw_fx(c, x); } }
-        self.draw_impact(c);
+        if lit.is_none() { self.draw_impact(c); }
         if self.cb.debug { self.draw_debug(c); }
         c.restore();
     }

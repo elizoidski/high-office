@@ -925,8 +925,13 @@ impl Ctx {
         Some(t)
     }
     /// Show a texture rendered with raw GL through the canvas (stored bottom-up, like femtovg's own targets).
-    pub fn wrap_native(&mut self, tex: glow::Texture, w: u32, h: u32) -> Option<Img> {
-        let info = femtovg::ImageInfo::new(ImageFlags::FLIP_Y, w as usize, h as usize, PixelFormat::Rgba8);
+    pub fn wrap_native(&mut self, tex: glow::Texture, w: u32, h: u32) -> Option<Img> { self.wrap_as(tex, w, h, ImageFlags::FLIP_Y) }
+    /// The same for a see-through picture whose colours are already multiplied by their alpha.
+    pub fn wrap_native_premul(&mut self, tex: glow::Texture, w: u32, h: u32) -> Option<Img> { self.wrap_as(tex, w, h, ImageFlags::FLIP_Y | ImageFlags::PREMULTIPLIED) }
+    /// The picture being drawn this frame.
+    pub fn frame_img(&self) -> Option<Img> { self.frame }
+    fn wrap_as(&mut self, tex: glow::Texture, w: u32, h: u32, flags: ImageFlags) -> Option<Img> {
+        let info = femtovg::ImageInfo::new(flags, w as usize, h as usize, PixelFormat::Rgba8);
         #[cfg(target_arch = "wasm32")]
         let tex = self.gl.as_ref()?.as_web_gl_texture(tex)?;
         self.cv.create_image_from_native_texture(tex, info).ok().map(|id| Img { id, w, h })

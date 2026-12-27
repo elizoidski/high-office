@@ -17,9 +17,11 @@ mod movelist;
 mod net;
 mod plat;
 mod roster;
+mod set3d;
 mod stage;
 mod stash;
 mod ui;
+mod view;
 #[cfg(test)]
 mod tests;
 #[cfg(not(target_arch = "wasm32"))]

@@ -308,9 +308,14 @@ pub struct CombatS {
     pub cutin: Option<Cutin>, pub milestone: Option<Milestone>, pub edge_t: f32, pub edge_col: Option<Color>,
     pub imp_until: f32, pub imp_x: f32, pub imp_y: f32, pub imp_seed: f32,
     pub debug: bool, pub impact_frames: bool,
+    /// blows landed since the last drawn frame, for the picture only (see view.rs)
+    pub hits: Vec<HitSeen>,
     /// how the last combo of each side ended up (for the HUD)
     pub ended: [Option<ComboEnd>; 2],
 }
+/// kind: 0 hit, 1 blocked, 2 impact frame
+#[derive(Clone, Copy, Debug)]
+pub struct HitSeen { pub x: f32, pub y: f32, pub pow: f32, pub col: Color, pub kind: u8 }
 #[derive(Clone, Copy, Debug)]
 pub struct ComboEnd { pub n: i32, pub dmg: f32, pub style: f32, pub at: f32 }
 #[derive(Clone, Debug)]
@@ -324,7 +329,9 @@ impl CombatS {
         if self.fx.len() > 160 { let n = self.fx.len() - 160; self.fx.drain(0..n); }
     }
     fn add(&mut self, k: FxK, x: f32, y: f32, life: f32) { self.push_fx(Fx { k, x, y, t: 0.0, life }); }
+    fn seen(&mut self, x: f32, y: f32, pow: f32, col: Color, kind: u8) { if self.hits.len() < 12 { self.hits.push(HitSeen { x, y, pow, col, kind }); } }
     pub fn spark(&mut self, x: f32, y: f32, block: bool, color: &str, big: bool) {
+        self.seen(x, y, if big { 1.0 } else { 0.4 }, css(color), block as u8);
         let n = if big { 10 } else { 7 };
         let rays = (0..n).map(|_| rnd() * TAU).collect();
         self.add(FxK::Spark { block, color: css(color), big, rays }, x, y, if big { 0.34 } else { 0.22 });
@@ -346,6 +353,7 @@ impl CombatS {
     }
     /// IMPACT FRAME: invert the world briefly (time in combat clock seconds)
     pub fn impact(&mut self, x: f32, y: f32, ms: f32, now: f32) {
+        self.seen(x, y, 1.0, Color::white(), 2);
         if !self.impact_frames { return; }
         self.imp_until = self.imp_until.max(now + ms / 1000.0);
         self.imp_x = x; self.imp_y = y; self.imp_seed = rnd() * 10.0;

@@ -15,8 +15,9 @@ pub const H: f32 = 720.0;
 pub struct Cam { pub x: f32, pub shake: f32, pub zoom: f32, pub zoom_target: f32 }
 
 #[derive(Clone, Debug)]
-pub struct Settings { pub difficulty: &'static str, pub stage: String, pub muted: bool }
-impl Default for Settings { fn default() -> Self { Settings { difficulty: "normal", stage: "ladder".into(), muted: false } } }
+pub struct Settings { pub difficulty: &'static str, pub stage: String, pub muted: bool, /// use the original flat stages (slow graphics)
+    pub flat: bool }
+impl Default for Settings { fn default() -> Self { Settings { difficulty: "normal", stage: "ladder".into(), muted: false, flat: false } } }
 pub const DIFFS: [&str; 4] = ["easy", "normal", "hard", "nightmare"];
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -40,6 +41,7 @@ pub struct Game {
     pub net: crate::net::Net,
     /// smoothed animation state, one per fighter (drawing only: never part of the simulation)
     pub rigs: [crate::anim::Rig; 2],
+    pub vis: crate::view::Vis,
 }
 
 /// Set by the screenshot test mode: nothing is written to disk.
@@ -57,7 +59,7 @@ impl Game {
             cb: CombatS { impact_frames: true, ..Default::default() }, stash: Stash::default(), input: Input::default(), remote: Remote::default(),
             ui: Default::default(), stage: Default::default(), fin: Default::default(),
             fight_called: false, hotboxed: false, greened_now: false, over_delay: 2.2, ladder_save: None, quit: false, open_garage: false, fight_seq: 0,
-            ml: Default::default(), cheats: Default::default(), garage: None, garage_script: None, net: Default::default(), rigs: Default::default(),
+            ml: Default::default(), cheats: Default::default(), garage: None, garage_script: None, net: Default::default(), rigs: Default::default(), vis: Default::default(),
         };
         g.load();
         g.opponent = roster::ladder().get(g.ladder_index);
@@ -301,6 +303,9 @@ impl Game {
 
     // ---------- render ----------
     fn draw_fight(&mut self, c: &mut Ctx) {
+        if self.draw_fight_3d(c) {
+            self.stage_title(c); self.combat_draw_screen(c); self.stash_draw_screen(c); self.fin_draw_screen(c); self.ui_draw_hud(c); return;
+        }
         let z = self.cam.zoom;
         let sx = if self.cam.shake > 0.0 { (rnd() * 2.0 - 1.0) * self.cam.shake } else { 0.0 };
         let sy = if self.cam.shake > 0.0 { (rnd() * 2.0 - 1.0) * self.cam.shake * 0.6 } else { 0.0 };
@@ -315,7 +320,7 @@ impl Game {
         c.translate(-self.cam.x.round(), 0.0);
         self.stage_draw_mid(c);
         self.stash_draw_world_back(c);
-        self.combat_draw_world(c);
+        self.combat_draw_world(c, None);
         self.fin_draw_world(c);
         self.stash_draw_world_front(c);
         c.restore();
@@ -329,6 +334,7 @@ impl Game {
 
     /// One frame: input → update → draw. `pads` = actions held on any gamepad.
     pub fn frame(&mut self, c: &mut Ctx, dt: f32, pads: [bool; crate::input::NA]) {
+        self.vis.real_dt = dt;
         let dt = dt.clamp(0.0, 0.05);
         if self.net_locked() { self.net_frame(c, dt, pads); return; } // LAN match: fixed 60 Hz lockstep
         self.t += dt; self.dt = dt; self.state_t += dt;
@@ -339,6 +345,9 @@ impl Game {
         self.draw_all(c);
         self.net_end_frame();
     }
+    /// A frame nobody looks at (fast-forward for screenshots).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn frame_unseen(&mut self, dt: f32, pads: [bool; crate::input::NA]) { self.t += dt; self.dt = dt; self.state_t += dt; self.input.begin_frame(self.t, pads); self.sim_step(dt); self.cb.hits.clear(); }
     /// Input -> update, with no drawing (also one LAN lockstep tick).
     pub fn sim_step(&mut self, dt: f32) {
         if self.state == "fight" && (self.input.pressed(A::Pause) || self.input.pressed(A::Back)) && self.fight_phase != "over" && !self.versus_guest_lock() {

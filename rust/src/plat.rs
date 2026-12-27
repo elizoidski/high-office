@@ -48,3 +48,9 @@ mod imp {
 }
 
 pub use imp::*;
+
+/// A note for whoever is looking at the console.
+pub fn log(s: &str) {
+    #[cfg(target_arch = "wasm32")] web_sys::console::warn_1(&s.into());
+    #[cfg(not(target_arch = "wasm32"))] eprintln!("{s}");
+}

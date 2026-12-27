@@ -127,6 +127,22 @@ fn limb(c: &mut Ctx, p: &[f32], w: f32, col: Color, lw: f32) {
     let oh = w * 0.24;
     poly(c, p, -nx * oh, -ny * oh);
     c.stroke_style(cc(shade(col, 0.17))); c.line_width(w * 0.13); c.stroke();
+    if n == 6 { // cloth bunching on the inside of a bent elbow or knee
+        let (ux, uy) = (p[0] - p[2], p[1] - p[3]); let (vx, vy) = (p[4] - p[2], p[5] - p[3]);
+        let (lu, lv) = ((ux * ux + uy * uy).sqrt().max(1.0), (vx * vx + vy * vy).sqrt().max(1.0));
+        let (ix, iy) = (ux / lu + vx / lv, uy / lu + vy / lv); let bend = (ix * ix + iy * iy).sqrt(); // 0 straight .. 2 folded
+        if bend > 0.45 {
+            let (ix, iy) = (ix / bend, iy / bend); let k = (bend - 0.45).min(0.8);
+            c.stroke_style(cc(shade(col, -0.42))); c.line_width(1.5);
+            c.begin_path();
+            for s in [-1.0f32, 0.0, 1.0] {
+                let (ax, ay) = (if s < 0.0 { ux / lu } else { vx / lv }, if s < 0.0 { uy / lu } else { vy / lv }); let o = if s == 0.0 { 0.0 } else { w * 0.42 };
+                let (bx, by) = (p[2] + ix * w * 0.46 + ax * o, p[3] + iy * w * 0.46 + ay * o);
+                c.move_to(bx, by); c.line_to(bx - ix * w * (0.35 + 0.35 * k) + ax * 1.5, by - iy * w * (0.35 + 0.35 * k) + ay * 1.5);
+            }
+            c.stroke();
+        }
+    }
 }
 
 // ===================================================================== cast data
@@ -687,25 +703,44 @@ fn build_pose(name: &str, t: f32, time: f32, l: &Look, def: &Def, o: &DrawOpts) 
 // ===================================================================== body parts
 fn draw_hand(c: &mut Ctx, l: &Look, x: f32, y: f32, dx: f32, dy: f32, lw: f32, mode: &str) {
     let skin = l.skin;
-    if mode == "point" {
-        c.line_cap("round");
-        c.begin_path(); c.move_to(x, y); c.line_to(x + dx * 13.0, y + dy * 13.0);
-        c.stroke_style(out()); c.line_width(5.0 + lw * 1.6); c.stroke();
-        c.stroke_style(cc(skin)); c.line_width(5.0); c.stroke();
-    } else if mode == "thumb" {
-        c.begin_path(); c.ellipse(x + 1.0, y - 8.0, 3.2, 5.0, 0.0, 0.0, TAU, false);
-        fill_out(c, skin, lw * 0.7);
+    let dark = shade(skin, -0.35);
+    c.save(); c.translate(x, y); c.rotate(dy.atan2(dx)); // from here +x runs along the forearm
+    c.line_cap("round"); c.line_join("round");
+    match mode {
+        "open" => {
+            let (n, spread) = (4, 0.24);
+            for pass in 0..2 {
+                c.begin_path();
+                for i in 0..n {
+                    let a = (i as f32 - 1.5) * spread; let len = if i == 0 || i == 3 { 12.0 } else { 14.5 };
+                    c.move_to(2.0, (i as f32 - 1.5) * 3.0); c.line_to(2.0 + a.cos() * len, (i as f32 - 1.5) * 3.0 + a.sin() * len * 0.8);
+                }
+                c.move_to(-2.0, -4.0); c.line_to(4.0, -11.0);
+                c.stroke_style(if pass == 0 { out() } else { cc(skin) }); c.line_width(if pass == 0 { 4.2 + lw * 1.3 } else { 4.2 }); c.stroke();
+            }
+            c.begin_path(); c.ellipse(1.0, 0.0, 7.4, 6.8, 0.0, 0.0, TAU, false); fill_out(c, skin, lw * 0.8);
+            c.fill_style(cc(skin)); c.begin_path(); c.ellipse(3.4, 0.0, 6.0, 5.6, 0.0, 0.0, TAU, false); c.fill();
+        }
+        _ => {
+            if mode == "point" {
+                c.begin_path(); c.move_to(3.0, -3.0); c.line_to(17.0, -3.0);
+                c.stroke_style(out()); c.line_width(5.0 + lw * 1.6); c.stroke();
+                c.stroke_style(cc(skin)); c.line_width(5.0); c.stroke();
+            } else if mode == "thumb" {
+                c.save(); c.rotate(-dy.atan2(dx)); c.begin_path(); c.ellipse(1.0, -9.0, 3.4, 6.0, 0.0, 0.0, TAU, false); fill_out(c, skin, lw * 0.7); c.restore();
+            }
+            c.begin_path(); c.round_rect(-6.4, -7.6, 15.0, 15.2, 5.6); fill_out(c, skin, lw * 0.85);
+            if !lo() {
+                c.fill_style(cc(shade(skin, -0.16))); c.begin_path(); c.round_rect(-5.6, 2.4, 13.4, 4.6, 2.3); c.fill();
+                c.stroke_style(cc(dark)); c.line_width(lw * 0.38);
+                c.begin_path();
+                for i in 0..3 { let yy = -3.7 + i as f32 * 3.6; c.move_to(3.6, yy); c.line_to(7.6, yy + 0.2); }
+                c.stroke();
+                c.begin_path(); c.move_to(-2.0, 4.6); c.quad_to(3.0, 6.0, 4.4, 1.6); c.stroke(); // thumb across the fingers
+            }
+        }
     }
-    c.begin_path();
-    if mode == "open" { c.ellipse(x + dx * 2.0, y + dy * 2.0, 8.5, 6.5, dy.atan2(dx), 0.0, TAU, false); } else { c.arc(x, y, 7.8, 0.0, TAU); }
-    fill_out(c, skin, lw * 0.85);
-    if !lo() {
-        let a = dy.atan2(dx);
-        c.begin_path();
-        if mode == "open" { c.move_to(x + dx * 5.0 - dy * 2.0, y + dy * 5.0 + dx * 2.0); c.line_to(x + dx * 9.0 - dy * 2.0, y + dy * 9.0 + dx * 2.0); }
-        else { c.arc(x, y, 4.6, a - 0.9, a + 0.9); }
-        c.stroke_style(cc(shade(skin, -0.35))); c.line_width(lw * 0.4); c.stroke();
-    }
+    c.restore();
 }
 
 type Hook<'a> = Option<&'a dyn Fn(&mut Ctx, f32, f32, f32, f32)>;
@@ -737,12 +772,24 @@ fn draw_leg(c: &mut Ctx, l: &Look, p: &[f32; 6], lw: f32, back: bool) {
     let (cx, cy) = (p[4] + fx * 7.0 + sx * 3.0, p[5] + fy * 7.0 + sy * 3.0);
     let sc = if back { shade(l.shoes, -0.1) } else { l.shoes };
     let ang = fy.atan2(fx);
-    c.begin_path(); c.ellipse(cx, cy, 14.0, 7.0, ang, 0.0, TAU, false);
-    fill_out(c, sc, lw);
+    c.save(); c.translate(cx, cy); c.rotate(ang);
+    let shoe = |c: &mut Ctx| {
+        c.begin_path();
+        c.move_to(-14.0, 6.2); c.quad_to(-16.0, -1.0, -12.5, -6.0); c.quad_to(-7.0, -8.6, -1.0, -6.4);
+        c.quad_to(4.0, -3.0, 9.0, -2.4); c.quad_to(16.2, -1.0, 16.4, 4.4); c.quad_to(16.2, 6.4, 14.0, 6.4);
+        c.close_path();
+    };
+    shoe(c); fill_out(c, sc, lw);
     if !lo() {
-        c.begin_path(); c.ellipse(cx + fx * 4.0 - sx * 2.5, cy + fy * 4.0 - sy * 2.5, 4.5, 1.7, ang, 0.0, TAU, false);
-        c.fill_style(cc(shade(sc, 0.35))); c.fill();
+        c.save(); shoe(c); c.clip();
+        c.fill_style(cc(shade(sc, -0.45))); c.fill_rect(-18.0, 3.2, 36.0, 5.0); // sole
+        c.fill_style(cc(shade(sc, 0.16))); c.begin_path(); c.ellipse(11.0, 0.6, 5.6, 3.4, 0.2, 0.0, TAU, false); c.fill(); // toe cap
+        c.restore();
+        c.begin_path(); c.ellipse(9.4, -0.6, 3.4, 1.1, 0.2, 0.0, TAU, false); c.fill_style(cc(shade(sc, 0.55))); c.fill();
+        c.stroke_style(cc(shade(sc, 0.45))); c.line_width(1.2); c.line_cap("round");
+        c.begin_path(); for i in 0..3 { let x = -2.0 + i as f32 * 2.7; c.move_to(x - 1.2, -5.0 + i as f32 * 1.2); c.line_to(x + 1.6, -2.6 + i as f32 * 0.9); } c.stroke();
     }
+    c.restore();
 }
 
 /// Where the middle of the chest is: it slides round as the shoulders turn.
@@ -755,9 +802,10 @@ fn torso_path(c: &mut Ctx, sw: f32, ww: f32, hw: f32, hem: f32, t: f32) {
     c.line_to(sw - 8.0, -t - 4.0);
     c.quad_to(sw + 3.0, -t - 3.0, sw + 2.0, -t + 8.0);
     c.quad_to(ww + 5.0, -t * 0.45, ww + 1.0, -2.0);
-    c.line_to(hw, hem);
-    c.line_to(-hw, hem);
-    c.line_to(-ww - 1.0, -2.0);
+    let s = anim::sway().hem * hem.min(40.0) * 1.5; // the coat swings behind the body
+    c.quad_to(hw + s * 0.3, hem * 0.5, hw + s + 1.0, hem - s.abs() * 0.12);
+    c.quad_to(s, hem + 2.5, -hw + s - 1.0, hem - s.abs() * 0.22);
+    c.quad_to(-hw + s * 0.3, hem * 0.5, -ww - 1.0, -2.0);
     c.quad_to(-ww - 4.0, -t * 0.45, -sw + 1.0, -t + 8.0);
     c.close_path();
 }
@@ -788,6 +836,20 @@ fn draw_torso(c: &mut Ctx, l: &Look, lw: f32) {
     c.restore();
     torso_path(c, sw, ww, hw, hem, t);
     stroke_out(c, lw);
+    if !lo() { // creases pulled across the cloth by the lean and twist of the body
+        let k = TW.with(|v| v.get()).clamp(-1.0, 1.0);
+        c.save(); torso_path(c, sw, ww, hw, hem, t); c.clip();
+        c.stroke_style(cc(shade(base, -0.3))); c.line_width(1.6); c.line_cap("round");
+        c.begin_path();
+        c.move_to(-ww - 2.0, -16.0); c.quad_to(-ww * 0.4, -12.0 + k * 4.0, -2.0 + k * 8.0, -20.0 - k.abs() * 4.0);
+        c.move_to(-ww - 2.0, -7.0); c.quad_to(-ww * 0.5, -4.0, -6.0 + k * 6.0, -9.0);
+        c.move_to(ww + 4.0, -14.0); c.quad_to(ww * 0.6, -9.0, ww * 0.3 + k * 5.0, -13.0);
+        c.move_to(-sw + 6.0, -t + 16.0); c.quad_to(-sw + 11.0, -t + 24.0, -sw + 9.0, -t + 32.0);
+        c.stroke();
+        c.stroke_style(cc(shade(base, 0.2))); c.line_width(1.2);
+        c.begin_path(); c.move_to(-ww - 1.0, -13.4); c.quad_to(-ww * 0.4, -9.4 + k * 4.0, -4.0 + k * 8.0, -17.0); c.move_to(-sw + 6.0, -t - 2.6); c.line_to(sw - 9.0, -t - 2.6); c.stroke();
+        c.restore();
+    }
     match of {
         "suit" | "blazer" => suit_details(c, l, lw, sw, hem, t, b),
         "mao" => mao_details(c, l, lw, sw, hem, t),
@@ -825,6 +887,7 @@ fn suit_details(c: &mut Ctx, l: &Look, lw: f32, sw: f32, hem: f32, t: f32, b: f3
         c.close_path();
         fill_out(c, shade(tie, -0.15), lw * 0.6);
     }
+    let fly = anim::sway().tie;
     c.begin_path(); c.move_to(cx - 9.0, -t - 5.0); c.line_to(cx - 2.0, -t + 6.0); c.line_to(cx, -t - 3.0); c.close_path();
     fill_out(c, l.shirt, lw * 0.5);
     c.begin_path(); c.move_to(cx + 11.0, -t - 5.0); c.line_to(cx + 4.0, -t + 6.0); c.line_to(cx + 2.0, -t - 3.0); c.close_path();
@@ -869,6 +932,38 @@ fn suit_details(c: &mut Ctx, l: &Look, lw: f32, sw: f32, hem: f32, t: f32, b: f3
     if let Some(pin) = l.pin {
         c.begin_path(); c.arc(cx + 13.0, -t + 6.0, 2.3, 0.0, TAU); fill_out(c, pin, 1.0);
     }
+    if let Some(tie) = l.tie { if fly.abs() > 0.3 { flying_tie(c, tie, cx + 1.0, -t + 3.0, fly, lw); } }
+}
+/// The tie out of the jacket and streaming behind: `a` = angle from hanging straight down (negative = backward).
+fn flying_tie(c: &mut Ctx, col: Color, x: f32, y: f32, a: f32, lw: f32) {
+    let k = ((a.abs() - 0.3) * 3.0).min(1.0); let len = 20.0 + 26.0 * k;
+    let mut pts = [[0.0f32; 4]; 6];
+    let (mut px, mut py) = (x, y);
+    for (i, p) in pts.iter_mut().enumerate() {
+        let u = i as f32 / 5.0;
+        let ang = a * (0.45 + 0.75 * u) + (u * 4.0 - a * 9.0).sin() * 0.22 * u; // rolls like a ribbon as the angle changes
+        let (dx, dy) = (ang.sin(), ang.cos()); let w = if i == 5 { 0.4 } else { 2.2 + 3.6 * u };
+        *p = [px - dy * w, py + dx * w, px + dy * w, py - dx * w];
+        px += dx * len / 5.0; py += dy * len / 5.0;
+    }
+    c.begin_path();
+    c.move_to(pts[0][0], pts[0][1]); for p in &pts[1..] { c.line_to(p[0], p[1]); }
+    for p in pts.iter().rev() { c.line_to(p[2], p[3]); }
+    c.close_path(); c.line_join("round"); fill_out(c, col, lw * 0.7);
+    if !lo() {
+        c.stroke_style(cc(shade(col, 0.3))); c.line_width(1.3);
+        c.begin_path(); c.move_to(pts[1][2] * 0.7 + pts[1][0] * 0.3, pts[1][3] * 0.7 + pts[1][1] * 0.3);
+        for p in &pts[2..5] { c.line_to(p[2] * 0.7 + p[0] * 0.3, p[3] * 0.7 + p[1] * 0.3); } c.stroke();
+    }
+}
+/// Hair lags behind the head: long styles swing from the crown, short ones bend at the tips.
+fn hair_sway(c: &mut Ctx, l: &Look, back: bool) {
+    let s = anim::sway();
+    if s.hair.abs() + s.lift.abs() < 0.05 { return; }
+    let long = matches!(l.hair_style, "bob" | "shemagh");
+    let (y0, k) = if long { (-30.0, s.hair * if back { 0.019 } else { 0.007 }) } else { (-14.0, -s.hair * 0.016) };
+    let sy = if long { 1.0 - s.lift * if back { 0.012 } else { 0.003 } } else { 1.0 + s.lift * 0.011 };
+    c.translate(0.0, y0); c.transform(1.0, 0.0, k, sy, 0.0, 0.0); c.translate(0.0, -y0);
 }
 
 fn mao_details(c: &mut Ctx, l: &Look, lw: f32, sw: f32, hem: f32, t: f32) {
@@ -1495,7 +1590,7 @@ fn draw_head(c: &mut Ctx, l: &Look, e: &Ex, time: f32, lw: f32) {
         c.begin_path(); c.ellipse(20.0, 9.0, 3.5, 3.0, 0.0, 0.0, TAU, false); c.fill();
         c.restore();
     }
-    hair_front(c, l, lw);
+    c.save(); hair_sway(c, l, false); hair_front(c, l, lw); c.restore();
     if st != "bob" && st != "shemagh" { draw_ear(c, l, lw); }
     draw_face(c, l, e, time, lw);
     if l.glasses.is_some() { draw_glasses(c, l); }
@@ -1715,7 +1810,7 @@ fn render_body(c: &mut Ctx, def: &Def, l: &Look, p: &Pose, time: f32, lw: f32) -
 
     if p.aura > 0.0 { draw_aura(c, if def.sup.color.is_empty() { "#39ff6a" } else { def.sup.color }, hx, hy - 20.0, time, p.aura); }
 
-    c.save(); c.translate(head[0], head[1]); c.rotate(ha); hair_back(c, l, lw); c.restore();
+    c.save(); c.translate(head[0], head[1]); c.rotate(ha); hair_sway(c, l, true); hair_back(c, l, lw); c.restore();
 
     let prop_b_hook = |c: &mut Ctx, x: f32, y: f32, dx: f32, dy: f32| { if let Some(pb) = p.prop_b { draw_prop(c, pb, x, y, dx, dy, lw); } };
     draw_arm(c, l, &arm_b, lw, p.h_b, true, if p.prop_b.is_some() { Some(&prop_b_hook) } else { None });

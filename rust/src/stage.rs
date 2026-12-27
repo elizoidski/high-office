@@ -79,9 +79,9 @@ fn hazard(q: &mut Ctx, x: f32, y: f32, w: f32, h: f32, a: f32) {
 }
 
 // ---------------------------------------------------------------- flags (simplified, for banners & bunting)
-enum Fl { V(&'static [&'static str], &'static [f32]), Hz(&'static [&'static str], &'static [f32]), Uk, Usa, Bg(&'static str) }
-struct Flag { f: Fl, emb: &'static str, ec: &'static str, bg: &'static str }
-fn flag(id: &str) -> Flag {
+pub enum Fl { V(&'static [&'static str], &'static [f32]), Hz(&'static [&'static str], &'static [f32]), Uk, Usa, Bg(&'static str) }
+pub struct Flag { f: Fl, emb: &'static str, ec: &'static str, bg: &'static str }
+pub fn flag(id: &str) -> Flag {
     let fl = |f, emb, ec, bg| Flag { f, emb, ec, bg };
     match id {
         "canada" => fl(Fl::V(&["#d52b1e", "#ffffff", "#d52b1e"], &[1.0, 2.0, 1.0]), "leaf", "#d52b1e", ""),
@@ -105,11 +105,11 @@ fn flag(id: &str) -> Flag {
         _ => fl(Fl::V(&["#003884", "#ffffff", "#ff6319"], &[]), "", "", ""), // nyc
     }
 }
-const FLAG_ORDER: [&str; 19] = ["canada", "uk", "italy", "skorea", "germany", "brazil", "mexico", "japan", "france", "eu",
+pub const FLAG_ORDER: [&str; 19] = ["canada", "uk", "italy", "skorea", "germany", "brazil", "mexico", "japan", "france", "eu",
     "ukraine", "turkey", "saudi", "nkorea", "india", "usa", "russia", "china", "nyc"];
 const BANNER_FLAGS: [&str; 8] = ["usa", "china", "eu", "nyc", "uk", "france", "india", "germany"];
 
-fn draw_flag(q: &mut Ctx, f: &Flag, x: f32, y: f32, w: f32, h: f32) {
+pub fn draw_flag(q: &mut Ctx, f: &Flag, x: f32, y: f32, w: f32, h: f32) {
     match &f.f {
         Fl::V(cols, ws) | Fl::Hz(cols, ws) => {
             let vert = matches!(f.f, Fl::V(..));
@@ -849,7 +849,7 @@ const TICKER: &str = "BREAKING: TARIFFS ON TARIFFS  •  SUMMIT RUNS 9 HRS LATE 
 const BARS: [&str; 7] = ["#c0c0c0", "#c0c000", "#00c0c0", "#00c000", "#c000c0", "#c00000", "#0000c0"];
 
 impl Game {
-    fn draw_tv(&self, c: &mut Ctx, x: f32, y: f32, w: f32, h: f32, i: usize, t: f32) {
+    pub fn draw_tv(&self, c: &mut Ctx, x: f32, y: f32, w: f32, h: f32, i: usize, t: f32) {
         let fi = i as f32;
         let ch = (((t / 6.0 + fi * 0.61).floor() as i64 + i as i64 * 2) % 7 + 7) % 7;
         c.save();
@@ -1310,6 +1310,11 @@ impl Game {
             for i in 0..14 { let x = ((i * 157) % 2200) as f32 - cx * 1.3 - 100.0; let h = 22.0 + (i % 3) as f32 * 10.0; c.begin_path(); c.circle(x, H + 10.0 - h, 30.0); c.fill(); }
         }
         c.draw_image(vig, 0.0, 0.0);
+        self.stage_title(c);
+    }
+    /// The name of the place, while the round is being announced.
+    pub fn stage_title(&mut self, c: &mut Ctx) {
+        let id = self.stage_current(); if id == "cave" { return; }
         if self.state == "fight" && self.fight_phase == "intro" && self.phase_t < 1.6 {
             let a = (self.phase_t * 4.0).min(1.0) * ((1.6 - self.phase_t) * 3.0).min(1.0);
             let (name, sub) = map_name(id);

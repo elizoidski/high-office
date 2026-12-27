@@ -211,7 +211,9 @@ impl App {
         let size = g.window.inner_size();
         let c = &mut g.ctx;
         c.begin_frame(size.width, size.height, W, H);
-        self.game.frame(c, dt, pads);
+        // screenshots: only the last moments need drawing (the camera and cloth settle in half a second)
+        let lead = 24 + self.opts.burst.map(|(n, s)| n * s).unwrap_or(0);
+        if self.opts.shot.is_some() && self.opts.net.is_none() && self.opts.garage.is_none() && self.opts.state.is_none() && self.frame > 4 && self.frame + lead < self.opts.frames { self.game.frame_unseen(dt, pads); } else { self.game.frame(c, dt, pads); }
         if let Some(s) = &self.opts.sheet { pose_sheet(c, s, self.game.t); }
         c.end_frame();
         if let Some(path) = &self.opts.shot {
