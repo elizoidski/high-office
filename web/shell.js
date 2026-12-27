@@ -7,6 +7,7 @@ const msg = document.getElementById('msg');
 const touch = document.getElementById('touch');
 let mode = 'menu';
 let dead = false;
+let ready = false; // nothing may call into the game before it has loaded: a mouse move during the download used to kill it
 
 function say(text) { msg.textContent = text; msg.hidden = !text; }
 function stop(e) {
@@ -16,7 +17,7 @@ function stop(e) {
   say('THE GAME STOPPED. RELOAD THE PAGE TO PLAY AGAIN.');
 }
 /** Call into the game; if it crashes, stop cleanly instead of failing again every frame. */
-function game(f) { if (dead) return undefined; try { return f(); } catch (e) { stop(e); return undefined; } }
+function game(f) { if (dead || !ready) return undefined; try { return f(); } catch (e) { stop(e); return undefined; } }
 
 // ---------------------------------------------------------------- picture size
 const MAX_W = 1920; // more pixels than this cost speed and add little to flat cartoon art
@@ -187,6 +188,7 @@ addEventListener('resize', resize);
 try {
   await init();
   hof.boot(canvas, audio ? audio.sampleRate : 48000, location.hash === '#garage');
+  ready = true;
   say('');
   canvas.focus();
   requestAnimationFrame(frame);
