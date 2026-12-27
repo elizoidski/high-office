@@ -421,7 +421,7 @@ void main(){
   }
   if (uWah > 0.0) uv = (uv - 0.5) * (1.0 + uWah * 0.014 * sin(uT * 6.2831853 * 3.2)) + 0.5;
   if (uJit > 0.0) uv += uJit * 0.0028 * (vec2(h21(vec2(floor(uT * 30.0), 1.0)), h21(vec2(floor(uT * 30.0), 2.0))) - 0.5);
-  vec2 ed = min(uv, 1.0 - uv); float inside = smoothstep(-0.02, 0.06, min(ed.x, ed.y));
+  vec2 ed = min(uv, 1.0 - uv); float inside = smoothstep(-0.05, 0.0, min(ed.x, ed.y));
   uv = clamp(uv, 0.001, 0.999);
   vec3 c = texture(uScene, uv).rgb;
   if (uChroma > 0.0) { vec2 dir = (uv - 0.5) * uChroma * (0.022 + 0.006 * sin(uT * 1.7)); c.r = texture(uScene, clamp(uv + dir, 0.001, 0.999)).r; c.b = texture(uScene, clamp(uv - dir, 0.001, 0.999)).b; }
@@ -472,7 +472,7 @@ void main(){
     float fig = smoothstep(0.5, 0.15, length((vUv - vec2(side, 0.42 + 0.06 * sin(uT * 0.7))) * vec2(5.5, 1.5)));
     c *= 1.0 - uShadow * (edge * 0.45 + fig * on * 0.85);
   }
-  c *= mix(1.0, smoothstep(0.95, 0.2 - uTunnel * 0.15, v * 1.1), 0.35 + clamp(uTunnel, 0.0, 1.0) * 0.6);
+  c *= mix(1.0, smoothstep(0.95, 0.2 - uTunnel * 0.15, v * 1.1), 0.10 + clamp(uTunnel, 0.0, 1.0) * 0.6);
   if (uNod > 0.0) { float lid = clamp(uNod, 0.0, 1.0) * (0.55 + 0.45 * sin(uT * 0.7)) * 0.52; c *= 1.0 - smoothstep(0.5 - lid - 0.05, 0.5 - lid, abs(vUv.y - 0.5)); }
   if (uWhite > 0.0) {
     float wv = clamp(uWhite, 0.0, 1.0), pul = 0.9 + 0.1 * sin(uT * 1.1);

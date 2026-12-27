@@ -7,6 +7,7 @@ const msg = document.getElementById('msg');
 const touch = document.getElementById('touch');
 let mode = 'menu';
 let dead = false;
+let ready = false; // nothing may call into the game before it has loaded: a mouse move during the download used to kill it
 
 function say(text) { msg.textContent = text; msg.hidden = !text; }
 function stop(e) {
@@ -16,7 +17,7 @@ function stop(e) {
   say('THE GAME STOPPED. RELOAD THE PAGE TO PLAY AGAIN.');
 }
 /** Call into the game; if it crashes, stop cleanly instead of failing again every frame. */
-function game(f) { if (dead) return undefined; try { return f(); } catch (e) { stop(e); return undefined; } }
+function game(f) { if (dead || !ready) return undefined; try { return f(); } catch (e) { stop(e); return undefined; } }
 
 // ---------------------------------------------------------------- picture size
 const MAX_W = 1920; // more pixels than this cost speed and add little to flat cartoon art
@@ -86,7 +87,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType !== 'mouse') touchMode = true;
   if (e.button !== 0) return;
   if (mode !== 'garage') { game(() => hof.pointer_down(...at(e))); return; }
-  if (locked()) { game(() => hof.use_click()); return; }
+  if (locked()) { game(() => hof.use_click()); return; } // held until pointerup
   if (!drag) {
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, far: 0, use: e.pointerType !== 'mouse' || noLock };
     try { canvas.setPointerCapture(e.pointerId); } catch (x) { /* the drag still works inside the picture */ }
@@ -102,8 +103,9 @@ canvas.addEventListener('pointermove', (e) => {
   } else if (e.pointerType === 'mouse') game(() => hof.pointer_move(...at(e)));
 });
 function endDrag(e) {
+  if (e.button === 0) game(() => hof.use_release());
   if (!drag || drag.id !== e.pointerId) return;
-  if (e.type === 'pointerup' && drag.far < 8 && drag.use) game(() => hof.use_click());
+  if (e.type === 'pointerup' && drag.far < 8 && drag.use) game(() => { hof.use_click(); hof.use_release(); });
   drag = null;
 }
 canvas.addEventListener('pointerup', endDrag);
@@ -187,6 +189,7 @@ addEventListener('resize', resize);
 try {
   await init();
   hof.boot(canvas, audio ? audio.sampleRate : 48000, location.hash === '#garage');
+  ready = true;
   say('');
   canvas.focus();
   requestAnimationFrame(frame);

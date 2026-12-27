@@ -43,8 +43,10 @@ pub fn keymap(k: KeyCode) -> &'static [A] {
     }
 }
 
+/// `held`: every action that was down at the moment of the press, so ↓+J stays ↓+J even if ↓ is let go during a freeze frame.
 #[derive(Clone, Copy, Debug)]
-pub struct Press { pub a: A, pub t: f32 }
+pub struct Press { pub a: A, pub t: f32, pub held: u16 }
+impl Press { pub fn with(&self, a: A) -> bool { self.held & (1 << a as u16) != 0 } }
 
 #[derive(Default, Clone)]
 pub struct Input {
@@ -59,7 +61,7 @@ pub struct Input {
     // first-person extras (the garage): raw key presses, relative mouse motion, clicks and analog sticks
     raw_q: Vec<KeyCode>, pub keys: Vec<KeyCode>,
     mouse_acc: (f32, f32), pub mouse: (f32, f32),
-    click_q: bool, pub mouse_click: bool,
+    click_q: bool, pub mouse_click: bool, pub mouse_held: bool,
     pub pad_look: (f32, f32), pub pad_move: (f32, f32),
 }
 
@@ -82,8 +84,9 @@ impl Input {
         }
     }
     pub fn mouse_motion(&mut self, dx: f32, dy: f32) { self.mouse_acc.0 += dx; self.mouse_acc.1 += dy; }
-    pub fn click(&mut self) { self.click_q = true; }
-    pub fn blur(&mut self) { self.key = [false; NA]; self.virt = [false; NA]; }
+    pub fn click(&mut self) { self.click_q = true; self.mouse_held = true; }
+    pub fn release(&mut self) { self.mouse_held = false; }
+    pub fn blur(&mut self) { self.key = [false; NA]; self.virt = [false; NA]; self.mouse_held = false; }
     /// Forget key presses the game has not seen yet.
     pub fn drop_presses(&mut self) { self.queue.clear(); self.raw_q.clear(); self.click_q = false; }
     /// `pads_now`: actions held on any gamepad this frame.
@@ -95,15 +98,16 @@ impl Input {
         self.pad_prev = pads_now;
         self.pad = pads_now;
         self.pressed = [false; NA];
+        let held = self.held_mask();
         for a in self.queue.drain(..) {
             self.pressed[a as usize] = true;
-            self.history.push(Press { a, t });
+            self.history.push(Press { a, t, held: held | 1 << a as u16 });
         }
         if self.history.len() > 40 { let n = self.history.len() - 40; self.history.drain(0..n); }
     }
     /// Drive this controller from recorded masks (LAN lockstep) instead of a device.
     pub fn feed(&mut self, held: u16, pressed: u16, t: f32) {
-        for i in 0..NA { self.key[i] = held & (1 << i) != 0; self.pressed[i] = pressed & (1 << i) != 0; if self.pressed[i] { self.history.push(Press { a: A::from_index(i), t }); } }
+        for i in 0..NA { self.key[i] = held & (1 << i) != 0; self.pressed[i] = pressed & (1 << i) != 0; if self.pressed[i] { self.history.push(Press { a: A::from_index(i), t, held: held | pressed }); } }
         if self.history.len() > 40 { let n = self.history.len() - 40; self.history.drain(0..n); }
     }
     /// Every action held right now (for sending to a LAN peer).
@@ -135,7 +139,7 @@ impl Remote {
     pub fn feed(&mut self, held: u16, pressed: u16, t: f32) {
         self.held = held;
         self.pressed |= pressed;
-        for i in 0..NA { if pressed & (1 << i) != 0 { self.history.push(Press { a: A::from_index(i), t }); } }
+        for i in 0..NA { if pressed & (1 << i) != 0 { self.history.push(Press { a: A::from_index(i), t, held: held | pressed }); } }
         if self.history.len() > 40 { let n = self.history.len() - 40; self.history.drain(0..n); }
     }
     pub fn end_frame(&mut self) { self.pressed = 0; }

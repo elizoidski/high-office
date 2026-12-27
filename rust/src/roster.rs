@@ -1,5 +1,6 @@
 // HIGH OFFICE — roster: fighter data (player + the 20-person ladder) and the procedural
 // caricature renderer. Everything is drawn with paths: chunky outlines, cel shading, big heads.
+use crate::anim::{self, K, X};
 use crate::gfx::{css, Ctx, TAU};
 use femtovg::Color;
 use std::cell::Cell;
@@ -11,6 +12,8 @@ const THIGH: f32 = 50.0;
 const SHIN: f32 = 48.0;
 const UARM: f32 = 36.0;
 const FARM: f32 = 34.0;
+/// Height of the waist: what the body turns over.
+const PIVOT: f32 = -95.0;
 
 // ===================================================================== colour helpers
 pub fn h(s: &str) -> Color { css(s) }
@@ -31,6 +34,8 @@ thread_local! {
     static TG: Cell<f32> = const { Cell::new(0.0) };
     static TF: Cell<f32> = const { Cell::new(0.0) };
     static LO: Cell<bool> = const { Cell::new(false) };
+    /// shoulder twist of the body being drawn
+    static TW: Cell<f32> = const { Cell::new(0.0) };
     static TC: Cell<[f32; 4]> = const { Cell::new([0.0; 4]) };
 }
 fn lo() -> bool { LO.with(|l| l.get()) }
@@ -122,6 +127,22 @@ fn limb(c: &mut Ctx, p: &[f32], w: f32, col: Color, lw: f32) {
     let oh = w * 0.24;
     poly(c, p, -nx * oh, -ny * oh);
     c.stroke_style(cc(shade(col, 0.17))); c.line_width(w * 0.13); c.stroke();
+    if n == 6 { // cloth bunching on the inside of a bent elbow or knee
+        let (ux, uy) = (p[0] - p[2], p[1] - p[3]); let (vx, vy) = (p[4] - p[2], p[5] - p[3]);
+        let (lu, lv) = ((ux * ux + uy * uy).sqrt().max(1.0), (vx * vx + vy * vy).sqrt().max(1.0));
+        let (ix, iy) = (ux / lu + vx / lv, uy / lu + vy / lv); let bend = (ix * ix + iy * iy).sqrt(); // 0 straight .. 2 folded
+        if bend > 0.45 {
+            let (ix, iy) = (ix / bend, iy / bend); let k = (bend - 0.45).min(0.8);
+            c.stroke_style(cc(shade(col, -0.42))); c.line_width(1.5);
+            c.begin_path();
+            for s in [-1.0f32, 0.0, 1.0] {
+                let (ax, ay) = (if s < 0.0 { ux / lu } else { vx / lv }, if s < 0.0 { uy / lu } else { vy / lv }); let o = if s == 0.0 { 0.0 } else { w * 0.42 };
+                let (bx, by) = (p[2] + ix * w * 0.46 + ax * o, p[3] + iy * w * 0.46 + ay * o);
+                c.move_to(bx, by); c.line_to(bx - ix * w * (0.35 + 0.35 * k) + ax * 1.5, by - iy * w * (0.35 + 0.35 * k) + ay * 1.5);
+            }
+            c.stroke();
+        }
+    }
 }
 
 // ===================================================================== cast data
@@ -392,7 +413,8 @@ pub struct Pose {
     hx: f32, hy: f32, lean: f32, tilt: f32,
     f_f: [f32; 2], f_b: [f32; 2], a_f: [f32; 2], a_b: [f32; 2],
     h_f: &'static str, h_b: &'static str,
-    rot: f32, ox: f32, oy: f32, leg_over: bool,
+    ox: f32, oy: f32, leg_over: bool,
+    spin: f32, yaw: f32, tw: f32, sx: f32, sy: f32, el_f: f32, el_b: f32,
     to_mouth: bool, to_eyes: bool, to_nose: bool, mouth_drop: f32, prop_f: Option<&'static str>, prop_b: Option<&'static str>,
     item: Option<&'static str>, item_hold: bool, aura: f32, glow: f32, smoke: f32, smoke_big: f32,
     stars: bool, zs: bool, ex: Ex,
@@ -403,7 +425,8 @@ impl Default for Pose {
     fn default() -> Self {
         Pose {
             hx: 0.0, hy: -102.0, lean: 0.07, tilt: 0.0, f_f: [16.0, -10.0], f_b: [-18.0, -10.0], a_f: [22.0, -24.0], a_b: [32.0, -20.0],
-            h_f: "fist", h_b: "fist", rot: 0.0, ox: 0.0, oy: 0.0, leg_over: false, to_mouth: false, to_eyes: false, to_nose: false,
+            h_f: "fist", h_b: "fist", ox: 0.0, oy: 0.0, leg_over: false,
+            spin: 0.0, yaw: 0.0, tw: 0.0, sx: 1.0, sy: 1.0, el_f: 1.0, el_b: 1.0, to_mouth: false, to_eyes: false, to_nose: false,
             mouth_drop: 0.0, prop_f: None, prop_b: None, item: None, item_hold: false, aura: 0.0, glow: 0.0, smoke: -1.0, smoke_big: 1.0,
             stars: false, zs: false, ex: ex("open", "neutral", "flat"),
             lighter: false, lighter_low: false, flame: false, bubbles: 0.0, wipe: 0.0, item_rot: 0.0,
@@ -412,24 +435,31 @@ impl Default for Pose {
     }
 }
 
+impl Pose {
+    /// Take the body position from an animation key (props, face and smoke stay as they are).
+    fn set_body(&mut self, k: &K) {
+        self.hx = k.hx; self.hy = k.hy; self.lean = k.lean; self.tilt = k.tilt; self.f_f = k.ff; self.f_b = k.fb; self.a_f = k.af; self.a_b = k.ab;
+        self.h_f = k.hf; self.h_b = k.hb; self.ox = k.ox; self.oy = k.oy; self.leg_over = k.over;
+        self.spin = k.spin; self.yaw = k.yaw; self.tw = k.tw; self.sx = k.sx; self.sy = k.sy; self.el_f = k.ef; self.el_b = k.eb;
+    }
+    fn body(&self) -> K {
+        K { hx: self.hx, hy: self.hy, lean: self.lean, tilt: self.tilt, ff: self.f_f, fb: self.f_b, af: self.a_f, ab: self.a_b, hf: self.h_f, hb: self.h_b,
+            ox: self.ox, oy: self.oy, over: self.leg_over, spin: self.spin, yaw: self.yaw, tw: self.tw, sx: self.sx, sy: self.sy, ef: self.el_f, eb: self.el_b, ..anim::G }
+    }
+}
+/// Older and shorter names for the animation clips.
 fn alias(name: &str) -> &str {
     match name {
-        "stunned" => "dizzy", "walkBack" | "walkback" | "walkFwd" | "run" => "walk", "dash" => "special",
-        "fall" | "hurt" | "crouchHit" => "hit", "land" | "getup" => "crouch", "knockdown" | "dead" | "lose" => "ko",
-        "grab" | "throw" => "special", "uppercut" => "heavy", "taunt" => "intro", "win" => "victory",
+        "stunned" => "dizzy", "walkBack" | "walkback" | "walkFwd" => "walk", "jump" | "fall" => "rise",
+        "hit" | "hurt" | "crouchHit" => "hithigh", "getup" => "wakeup", "ko" | "knockdown" | "dead" | "lose" => "down",
+        "grab" => "reach", "throw" => "toss", "uppercut" => "heavy", "taunt" => "intro", "win" => "victory", "punch" => "cross", "crouchPunch" => "sweep",
         "jumpKick" | "airKick" | "airAttack" => "air", "blockstun" => "block", "sleep" => "greenout", "seat" => "sit",
-        "finisher" => "stash", "projectile" | "beam" | "summon" | "slam" | "teleport" | "shield" => "special",
+        "finisher" => "stash", "special" | "projectile" => "throwout", "slam" => "leap", "teleport" => "roll", "shield" => "guardup",
         n => n,
     }
 }
 fn known(name: &str) -> bool {
-    matches!(name, "idle" | "walk" | "jump" | "crouch" | "punch" | "kick" | "heavy" | "crouchPunch" | "block" | "crouchBlock" | "hit" | "air"
-        | "ko" | "dizzy" | "special" | "super" | "stash" | "victory" | "intro" | "sit" | "greenout" | "portrait")
-}
-
-fn crouch_base(p: &mut Pose, bob: f32) {
-    p.hy = -62.0 + bob * 0.5; p.f_f = [26.0, -10.0]; p.f_b = [-22.0, -10.0]; p.lean = 0.24; p.tilt = -0.12;
-    p.a_f = [24.0, -26.0]; p.a_b = [32.0, -20.0];
+    matches!(name, "idle" | "walk" | "run" | "dizzy" | "super" | "stash" | "victory" | "intro" | "sit" | "greenout" | "portrait") || anim::keys(name).is_some()
 }
 
 fn victory_pose(p: &mut Pose, kind: &str, time: f32) {
@@ -572,98 +602,50 @@ pub struct DrawOpts { pub flash: f32, pub alpha: f32, pub green: f32, pub item: 
     pub tint: [f32; 4] }
 impl Default for DrawOpts { fn default() -> Self { DrawOpts { flash: 0.0, alpha: 1.0, green: 0.0, item: None, shadow: false, trick: None, tint: [0.0; 4] } } }
 
+/// How each fighting style stands between moves.
+fn stance(p: &mut Pose, def: &Def, time: f32, ph: f32) {
+    let br = (time * 3.2 + ph).sin();
+    p.set_body(&anim::G);
+    match def.style {
+        "rushdown" => { // on the toes, never still
+            let b = (time * 6.4 + ph).sin();
+            p.hy = -95.0 + b * 2.6; p.hx = (time * 3.2 + ph).cos() * 2.4; p.lean = 0.16; p.tw = (time * 3.2 + ph).sin() * 0.16;
+            p.f_f = [27.0, -10.0 - (b.max(0.0)) * 1.6]; p.f_b = [-28.0, -13.0 - (b.max(0.0)) * 2.0];
+            p.a_f = [25.0 + (time * 6.4 + ph).cos() * 2.5, -26.0 + b * 2.4]; p.a_b = [34.0 - (time * 6.4 + ph).cos() * 2.5, -21.0 - b * 2.4];
+        }
+        "grappler" => { // low and wide, hands ready to grab
+            p.hy = -89.0 + br * 1.8; p.lean = 0.24 + br * 0.015; p.f_f = [33.0, -10.0]; p.f_b = [-33.0, -10.0]; p.h_f = "open"; p.h_b = "open";
+            p.a_f = [40.0 + br * 2.0, -4.0 + br * 2.5]; p.a_b = [44.0 - br * 2.0, -12.0 + br * 2.0];
+        }
+        "zoner" => { // upright, front hand measuring the distance
+            p.hy = -101.0 + br * 1.4; p.lean = 0.02; p.f_f = [18.0, -10.0]; p.f_b = [-24.0, -10.0]; p.tw = -0.25; p.h_b = "open";
+            p.a_f = [16.0, -8.0 + br * 1.2]; p.a_b = [50.0 + br * 1.5, -20.0 + br * 2.0];
+        }
+        _ => { p.hy += br * 2.0; p.lean += br * 0.012; p.a_f[1] += br * 1.6; p.a_b[1] += br * 1.1; p.tw = br * 0.05; }
+    }
+}
+
 fn build_pose(name: &str, t: f32, time: f32, l: &Look, def: &Def, o: &DrawOpts) -> Pose {
     let mut p = Pose::default();
     let ph = l.phase;
     let bob = (time * 3.2 + ph).sin() * 1.6;
     let blink = (time + ph).rem_euclid(4.3) < 0.11;
-    let attack = ex("open", "angry", "grit");
-    let mut e = ex(if blink { "closed" } else { "open" }, l.brows, l.mood);
+    let calm = ex(if blink { "closed" } else { "open" }, l.brows, l.mood);
+    let mut e = calm.clone();
+    if let Some(k) = anim::sample(name, t) {
+        p.set_body(&k);
+        p.ex = match k.x {
+            X::Calm => calm, X::Grit => ex("open", "angry", "grit"), X::Yell => ex("open", "angry", "yell"), X::Focus => ex("open", "angry", "flat"),
+            X::Hurt => ex("squeeze", "worried", "grit"), X::Ouch => ex("squeeze", "worried", "o"), X::Shock => ex("wide", "raised", "o"),
+            X::Dazed => ex("x", "worried", "open"), X::Smug => ex("half", "raised", "smile"),
+        };
+        if matches!(name, "throwout" | "beam" | "rushdown") { p.glow = clamp01(1.0 - (t - 0.55).abs() * 3.0); }
+        if name == "charge" { p.hx += (time * 70.0).sin() * 1.2 * t; }
+        if name == "beam" && t > 0.55 { p.hx += (time * 80.0).sin() * 1.4; p.hy += (time * 63.0).cos() * 0.8; }
+        return p;
+    }
     match name {
-        "idle" => { p.hy += bob; p.a_f[1] += bob * 0.6; p.a_b[1] += bob * 0.4; }
-        "walk" => {
-            let ph2 = time * 8.0 + ph;
-            let (s, c) = (ph2.sin(), ph2.cos());
-            p.f_f = [8.0 + s * 18.0, -10.0 - c.max(0.0) * 9.0];
-            p.f_b = [-10.0 - s * 18.0, -10.0 - (-c).max(0.0) * 9.0];
-            p.hy = -101.0 + s.abs() * 2.5;
-            p.lean = 0.1; p.a_f = [22.0 + s * 3.0, -24.0]; p.a_b = [32.0 - s * 3.0, -20.0];
-        }
-        "jump" => {
-            let tk = 0.55 + 0.45 * (t * PI).sin();
-            p.hy = -104.0; p.f_f = [16.0, -10.0 - 30.0 * tk]; p.f_b = [-8.0, -10.0 - 20.0 * tk];
-            p.a_f = [14.0, -46.0]; p.a_b = [34.0, -34.0]; p.lean = 0.04;
-        }
-        "crouch" => crouch_base(&mut p, bob),
-        "punch" => {
-            let s = strike(t); let en = s.max(0.0);
-            p.hx = 5.0 * en; p.lean = 0.08 + 0.16 * en; p.f_f = [20.0 + 8.0 * en, -10.0];
-            p.a_f = [22.0 + 58.0 * s, -24.0 + 20.0 * en]; p.a_b = [22.0, -32.0];
-            e = ex("open", "angry", if en > 0.5 { "yell" } else { "grit" });
-        }
-        "kick" => {
-            let (ground, chamber, ext) = ([16.0, -10.0], [24.0, -48.0], [98.0, -102.0]);
-            let (foot, en);
-            if t < 0.15 { let k = ease(t / 0.15); foot = [lerp(ground[0], chamber[0], k), lerp(ground[1], chamber[1], k)]; en = 0.0; }
-            else if t < 0.4 { let k = ease((t - 0.15) / 0.25); foot = [lerp(chamber[0], ext[0], k), lerp(chamber[1], ext[1], k)]; en = k; }
-            else if t < 0.7 { foot = ext; en = 1.0; }
-            else { let k = ease((t - 0.7) / 0.3); foot = [lerp(ext[0], ground[0], k), lerp(ext[1], ground[1], k)]; en = 1.0 - k; }
-            p.leg_over = true; p.hx = -5.0 * en; p.lean = 0.06 - 0.3 * en; p.tilt = 0.12 * en;
-            p.f_f = foot; p.f_b = [-16.0, -10.0];
-            p.a_f = [18.0, -30.0]; p.a_b = [-6.0, 26.0 * en + 4.0];
-            e = ex("open", "angry", if en > 0.5 { "yell" } else { "grit" });
-        }
-        "heavy" => {
-            let (hy, ax, ay, lean);
-            if t < 0.25 {
-                let k = ease(t / 0.25);
-                hy = lerp(-102.0, -78.0, k); ax = lerp(22.0, 8.0, k); ay = lerp(-24.0, 8.0, k); lean = lerp(0.07, 0.3, k);
-            } else if t < 0.55 {
-                let k = ease((t - 0.25) / 0.3);
-                hy = lerp(-78.0, -108.0, k); ax = lerp(8.0, 26.0, k); ay = lerp(8.0, -64.0, k); lean = lerp(0.3, -0.16, k);
-            } else {
-                let k = ease((t - 0.55) / 0.45);
-                hy = lerp(-108.0, -102.0, k); ax = lerp(26.0, 22.0, k); ay = lerp(-64.0, -24.0, k); lean = lerp(-0.16, 0.07, k);
-            }
-            p.hy = hy; p.a_f = [ax, ay]; p.lean = lean; p.a_b = [18.0, -14.0]; p.f_f = [20.0, -10.0]; p.f_b = [-20.0, -10.0];
-            if t > 0.3 && t < 0.7 { p.f_f = [22.0, -16.0]; }
-            p.tilt = if lean < 0.0 { -0.18 } else { 0.05 };
-            e = ex("open", "angry", if t > 0.25 && t < 0.7 { "yell" } else { "grit" });
-        }
-        "crouchPunch" => {
-            crouch_base(&mut p, 0.0);
-            let s = strike(t); let en = s.max(0.0);
-            p.a_f = [24.0 + 44.0 * s, -26.0 + 34.0 * en]; p.lean = 0.24 + 0.12 * en;
-            e = attack;
-        }
-        "block" => {
-            p.hx = -3.0; p.lean = -0.06; p.tilt = 0.08;
-            p.a_f = [18.0, -42.0]; p.a_b = [26.0, -38.0]; p.f_f = [14.0, -10.0]; p.f_b = [-22.0, -10.0];
-            e = attack;
-        }
-        "crouchBlock" => { crouch_base(&mut p, 0.0); p.a_f = [16.0, -40.0]; p.a_b = [24.0, -36.0]; p.tilt = 0.0; e = attack; }
-        "hit" => {
-            let r = 1.0 - 0.6 * ease(t);
-            p.hx = -10.0 * r; p.lean = -0.34 * r; p.tilt = -0.3 * r;
-            p.a_f = [-18.0, -34.0 * r + 10.0]; p.a_b = [26.0, -46.0 * r]; p.h_f = "open"; p.h_b = "open";
-            p.f_f = [24.0, -10.0 - 14.0 * r]; p.f_b = [-22.0, -10.0];
-            e = ex("squeeze", "worried", "o");
-        }
-        "air" => {
-            let en = ease((t / 0.2).min(1.0));
-            p.leg_over = true; p.hy = -104.0; p.lean = -0.22 * en; p.tilt = 0.12;
-            p.f_f = [lerp(20.0, 88.0, en), lerp(-40.0, -48.0, en)]; p.f_b = [-12.0, -50.0];
-            p.a_f = [-14.0, 6.0]; p.a_b = [26.0, -34.0];
-            e = ex("open", "angry", "yell");
-        }
-        "ko" => {
-            p.hy = -102.0; p.lean = 0.0; p.tilt = -0.15;
-            p.f_f = [-10.0, -10.0]; p.f_b = [-16.0, -12.0];
-            p.a_f = [-18.0, -60.0]; p.a_b = [24.0, -56.0]; p.h_f = "open"; p.h_b = "open";
-            p.rot = -PI / 2.0; p.ox = 98.0; p.oy = -24.0;
-            if t > 0.0 && t < 0.3 { p.oy -= ((t / 0.3) * PI).sin() * 12.0; }
-            e = ex("x", "worried", "open");
-        }
+        "idle" => stance(&mut p, def, time, ph),
         "dizzy" => {
             let w = (time * 3.2).sin();
             p.hx = w * 6.0; p.lean = 0.05 + w * 0.13; p.tilt = -w * 0.22 + 0.1;
@@ -721,25 +703,44 @@ fn build_pose(name: &str, t: f32, time: f32, l: &Look, def: &Def, o: &DrawOpts) 
 // ===================================================================== body parts
 fn draw_hand(c: &mut Ctx, l: &Look, x: f32, y: f32, dx: f32, dy: f32, lw: f32, mode: &str) {
     let skin = l.skin;
-    if mode == "point" {
-        c.line_cap("round");
-        c.begin_path(); c.move_to(x, y); c.line_to(x + dx * 13.0, y + dy * 13.0);
-        c.stroke_style(out()); c.line_width(5.0 + lw * 1.6); c.stroke();
-        c.stroke_style(cc(skin)); c.line_width(5.0); c.stroke();
-    } else if mode == "thumb" {
-        c.begin_path(); c.ellipse(x + 1.0, y - 8.0, 3.2, 5.0, 0.0, 0.0, TAU, false);
-        fill_out(c, skin, lw * 0.7);
+    let dark = shade(skin, -0.35);
+    c.save(); c.translate(x, y); c.rotate(dy.atan2(dx)); // from here +x runs along the forearm
+    c.line_cap("round"); c.line_join("round");
+    match mode {
+        "open" => {
+            let (n, spread) = (4, 0.24);
+            for pass in 0..2 {
+                c.begin_path();
+                for i in 0..n {
+                    let a = (i as f32 - 1.5) * spread; let len = if i == 0 || i == 3 { 12.0 } else { 14.5 };
+                    c.move_to(2.0, (i as f32 - 1.5) * 3.0); c.line_to(2.0 + a.cos() * len, (i as f32 - 1.5) * 3.0 + a.sin() * len * 0.8);
+                }
+                c.move_to(-2.0, -4.0); c.line_to(4.0, -11.0);
+                c.stroke_style(if pass == 0 { out() } else { cc(skin) }); c.line_width(if pass == 0 { 4.2 + lw * 1.3 } else { 4.2 }); c.stroke();
+            }
+            c.begin_path(); c.ellipse(1.0, 0.0, 7.4, 6.8, 0.0, 0.0, TAU, false); fill_out(c, skin, lw * 0.8);
+            c.fill_style(cc(skin)); c.begin_path(); c.ellipse(3.4, 0.0, 6.0, 5.6, 0.0, 0.0, TAU, false); c.fill();
+        }
+        _ => {
+            if mode == "point" {
+                c.begin_path(); c.move_to(3.0, -3.0); c.line_to(17.0, -3.0);
+                c.stroke_style(out()); c.line_width(5.0 + lw * 1.6); c.stroke();
+                c.stroke_style(cc(skin)); c.line_width(5.0); c.stroke();
+            } else if mode == "thumb" {
+                c.save(); c.rotate(-dy.atan2(dx)); c.begin_path(); c.ellipse(1.0, -9.0, 3.4, 6.0, 0.0, 0.0, TAU, false); fill_out(c, skin, lw * 0.7); c.restore();
+            }
+            c.begin_path(); c.round_rect(-6.4, -7.6, 15.0, 15.2, 5.6); fill_out(c, skin, lw * 0.85);
+            if !lo() {
+                c.fill_style(cc(shade(skin, -0.16))); c.begin_path(); c.round_rect(-5.6, 2.4, 13.4, 4.6, 2.3); c.fill();
+                c.stroke_style(cc(dark)); c.line_width(lw * 0.38);
+                c.begin_path();
+                for i in 0..3 { let yy = -3.7 + i as f32 * 3.6; c.move_to(3.6, yy); c.line_to(7.6, yy + 0.2); }
+                c.stroke();
+                c.begin_path(); c.move_to(-2.0, 4.6); c.quad_to(3.0, 6.0, 4.4, 1.6); c.stroke(); // thumb across the fingers
+            }
+        }
     }
-    c.begin_path();
-    if mode == "open" { c.ellipse(x + dx * 2.0, y + dy * 2.0, 8.5, 6.5, dy.atan2(dx), 0.0, TAU, false); } else { c.arc(x, y, 7.8, 0.0, TAU); }
-    fill_out(c, skin, lw * 0.85);
-    if !lo() {
-        let a = dy.atan2(dx);
-        c.begin_path();
-        if mode == "open" { c.move_to(x + dx * 5.0 - dy * 2.0, y + dy * 5.0 + dx * 2.0); c.line_to(x + dx * 9.0 - dy * 2.0, y + dy * 9.0 + dx * 2.0); }
-        else { c.arc(x, y, 4.6, a - 0.9, a + 0.9); }
-        c.stroke_style(cc(shade(skin, -0.35))); c.line_width(lw * 0.4); c.stroke();
-    }
+    c.restore();
 }
 
 type Hook<'a> = Option<&'a dyn Fn(&mut Ctx, f32, f32, f32, f32)>;
@@ -766,17 +767,33 @@ fn draw_leg(c: &mut Ctx, l: &Look, p: &[f32; 6], lw: f32, back: bool) {
     let (mut sx, mut sy) = (p[4] - p[2], p[5] - p[3]);
     let len = { let v = (sx * sx + sy * sy).sqrt(); if v == 0.0 { 1.0 } else { v } };
     sx /= len; sy /= len;
-    let (fx, fy) = (sy, -sx);
+    let flat = clamp01((p[5] + 15.5) / 5.0) * if p[5] < 6.0 { 1.0 } else { 0.0 };
+    let (fx, fy) = { let (x, y) = (lerp(sy, 1.0, flat), lerp(-sx, 0.0, flat)); let n = (x * x + y * y).sqrt().max(0.01); (x / n, y / n) };
     let (cx, cy) = (p[4] + fx * 7.0 + sx * 3.0, p[5] + fy * 7.0 + sy * 3.0);
     let sc = if back { shade(l.shoes, -0.1) } else { l.shoes };
     let ang = fy.atan2(fx);
-    c.begin_path(); c.ellipse(cx, cy, 14.0, 7.0, ang, 0.0, TAU, false);
-    fill_out(c, sc, lw);
+    c.save(); c.translate(cx, cy); c.rotate(ang);
+    let shoe = |c: &mut Ctx| {
+        c.begin_path();
+        c.move_to(-14.0, 6.2); c.quad_to(-16.0, -1.0, -12.5, -6.0); c.quad_to(-7.0, -8.6, -1.0, -6.4);
+        c.quad_to(4.0, -3.0, 9.0, -2.4); c.quad_to(16.2, -1.0, 16.4, 4.4); c.quad_to(16.2, 6.4, 14.0, 6.4);
+        c.close_path();
+    };
+    shoe(c); fill_out(c, sc, lw);
     if !lo() {
-        c.begin_path(); c.ellipse(cx + fx * 4.0 - sx * 2.5, cy + fy * 4.0 - sy * 2.5, 4.5, 1.7, ang, 0.0, TAU, false);
-        c.fill_style(cc(shade(sc, 0.35))); c.fill();
+        c.save(); shoe(c); c.clip();
+        c.fill_style(cc(shade(sc, -0.45))); c.fill_rect(-18.0, 3.2, 36.0, 5.0); // sole
+        c.fill_style(cc(shade(sc, 0.16))); c.begin_path(); c.ellipse(11.0, 0.6, 5.6, 3.4, 0.2, 0.0, TAU, false); c.fill(); // toe cap
+        c.restore();
+        c.begin_path(); c.ellipse(9.4, -0.6, 3.4, 1.1, 0.2, 0.0, TAU, false); c.fill_style(cc(shade(sc, 0.55))); c.fill();
+        c.stroke_style(cc(shade(sc, 0.45))); c.line_width(1.2); c.line_cap("round");
+        c.begin_path(); for i in 0..3 { let x = -2.0 + i as f32 * 2.7; c.move_to(x - 1.2, -5.0 + i as f32 * 1.2); c.line_to(x + 1.6, -2.6 + i as f32 * 0.9); } c.stroke();
     }
+    c.restore();
 }
+
+/// Where the middle of the chest is: it slides round as the shoulders turn.
+fn chest() -> f32 { 5.0 + TW.with(|v| v.get()).clamp(-1.4, 1.4) * 5.5 }
 
 fn torso_path(c: &mut Ctx, sw: f32, ww: f32, hw: f32, hem: f32, t: f32) {
     c.begin_path();
@@ -785,15 +802,16 @@ fn torso_path(c: &mut Ctx, sw: f32, ww: f32, hw: f32, hem: f32, t: f32) {
     c.line_to(sw - 8.0, -t - 4.0);
     c.quad_to(sw + 3.0, -t - 3.0, sw + 2.0, -t + 8.0);
     c.quad_to(ww + 5.0, -t * 0.45, ww + 1.0, -2.0);
-    c.line_to(hw, hem);
-    c.line_to(-hw, hem);
-    c.line_to(-ww - 1.0, -2.0);
+    let s = anim::sway().hem * hem.min(40.0) * 1.5; // the coat swings behind the body
+    c.quad_to(hw + s * 0.3, hem * 0.5, hw + s + 1.0, hem - s.abs() * 0.12);
+    c.quad_to(s, hem + 2.5, -hw + s - 1.0, hem - s.abs() * 0.22);
+    c.quad_to(-hw + s * 0.3, hem * 0.5, -ww - 1.0, -2.0);
     c.quad_to(-ww - 4.0, -t * 0.45, -sw + 1.0, -t + 8.0);
     c.close_path();
 }
 
 fn draw_torso(c: &mut Ctx, l: &Look, lw: f32) {
-    let (b, t, of, cx) = (l.build, T_LEN, l.outfit, 5.0);
+    let (b, t, of, cx) = (l.build, T_LEN, l.outfit, chest());
     let long = of == "kurta" || of == "thobe";
     let (sw, ww) = (24.0 * b, 18.0 * b);
     let hem = if long { 50.0 } else if of == "sweat" { 10.0 } else { 14.0 };
@@ -818,6 +836,20 @@ fn draw_torso(c: &mut Ctx, l: &Look, lw: f32) {
     c.restore();
     torso_path(c, sw, ww, hw, hem, t);
     stroke_out(c, lw);
+    if !lo() { // creases pulled across the cloth by the lean and twist of the body
+        let k = TW.with(|v| v.get()).clamp(-1.0, 1.0);
+        c.save(); torso_path(c, sw, ww, hw, hem, t); c.clip();
+        c.stroke_style(cc(shade(base, -0.3))); c.line_width(1.6); c.line_cap("round");
+        c.begin_path();
+        c.move_to(-ww - 2.0, -16.0); c.quad_to(-ww * 0.4, -12.0 + k * 4.0, -2.0 + k * 8.0, -20.0 - k.abs() * 4.0);
+        c.move_to(-ww - 2.0, -7.0); c.quad_to(-ww * 0.5, -4.0, -6.0 + k * 6.0, -9.0);
+        c.move_to(ww + 4.0, -14.0); c.quad_to(ww * 0.6, -9.0, ww * 0.3 + k * 5.0, -13.0);
+        c.move_to(-sw + 6.0, -t + 16.0); c.quad_to(-sw + 11.0, -t + 24.0, -sw + 9.0, -t + 32.0);
+        c.stroke();
+        c.stroke_style(cc(shade(base, 0.2))); c.line_width(1.2);
+        c.begin_path(); c.move_to(-ww - 1.0, -13.4); c.quad_to(-ww * 0.4, -9.4 + k * 4.0, -4.0 + k * 8.0, -17.0); c.move_to(-sw + 6.0, -t - 2.6); c.line_to(sw - 9.0, -t - 2.6); c.stroke();
+        c.restore();
+    }
     match of {
         "suit" | "blazer" => suit_details(c, l, lw, sw, hem, t, b),
         "mao" => mao_details(c, l, lw, sw, hem, t),
@@ -829,7 +861,7 @@ fn draw_torso(c: &mut Ctx, l: &Look, lw: f32) {
 }
 
 fn suit_details(c: &mut Ctx, l: &Look, lw: f32, sw: f32, hem: f32, t: f32, b: f32) {
-    let cx = 5.0;
+    let cx = chest();
     let blazer = l.outfit == "blazer";
     let open = l.open;
     let vb = if blazer { -t + 24.0 } else { -t + 27.0 };
@@ -855,6 +887,7 @@ fn suit_details(c: &mut Ctx, l: &Look, lw: f32, sw: f32, hem: f32, t: f32, b: f3
         c.close_path();
         fill_out(c, shade(tie, -0.15), lw * 0.6);
     }
+    let fly = anim::sway().tie;
     c.begin_path(); c.move_to(cx - 9.0, -t - 5.0); c.line_to(cx - 2.0, -t + 6.0); c.line_to(cx, -t - 3.0); c.close_path();
     fill_out(c, l.shirt, lw * 0.5);
     c.begin_path(); c.move_to(cx + 11.0, -t - 5.0); c.line_to(cx + 4.0, -t + 6.0); c.line_to(cx + 2.0, -t - 3.0); c.close_path();
@@ -899,10 +932,42 @@ fn suit_details(c: &mut Ctx, l: &Look, lw: f32, sw: f32, hem: f32, t: f32, b: f3
     if let Some(pin) = l.pin {
         c.begin_path(); c.arc(cx + 13.0, -t + 6.0, 2.3, 0.0, TAU); fill_out(c, pin, 1.0);
     }
+    if let Some(tie) = l.tie { if fly.abs() > 0.3 { flying_tie(c, tie, cx + 1.0, -t + 3.0, fly, lw); } }
+}
+/// The tie out of the jacket and streaming behind: `a` = angle from hanging straight down (negative = backward).
+fn flying_tie(c: &mut Ctx, col: Color, x: f32, y: f32, a: f32, lw: f32) {
+    let k = ((a.abs() - 0.3) * 3.0).min(1.0); let len = 20.0 + 26.0 * k;
+    let mut pts = [[0.0f32; 4]; 6];
+    let (mut px, mut py) = (x, y);
+    for (i, p) in pts.iter_mut().enumerate() {
+        let u = i as f32 / 5.0;
+        let ang = a * (0.45 + 0.75 * u) + (u * 4.0 - a * 9.0).sin() * 0.22 * u; // rolls like a ribbon as the angle changes
+        let (dx, dy) = (ang.sin(), ang.cos()); let w = if i == 5 { 0.4 } else { 2.2 + 3.6 * u };
+        *p = [px - dy * w, py + dx * w, px + dy * w, py - dx * w];
+        px += dx * len / 5.0; py += dy * len / 5.0;
+    }
+    c.begin_path();
+    c.move_to(pts[0][0], pts[0][1]); for p in &pts[1..] { c.line_to(p[0], p[1]); }
+    for p in pts.iter().rev() { c.line_to(p[2], p[3]); }
+    c.close_path(); c.line_join("round"); fill_out(c, col, lw * 0.7);
+    if !lo() {
+        c.stroke_style(cc(shade(col, 0.3))); c.line_width(1.3);
+        c.begin_path(); c.move_to(pts[1][2] * 0.7 + pts[1][0] * 0.3, pts[1][3] * 0.7 + pts[1][1] * 0.3);
+        for p in &pts[2..5] { c.line_to(p[2] * 0.7 + p[0] * 0.3, p[3] * 0.7 + p[1] * 0.3); } c.stroke();
+    }
+}
+/// Hair lags behind the head: long styles swing from the crown, short ones bend at the tips.
+fn hair_sway(c: &mut Ctx, l: &Look, back: bool) {
+    let s = anim::sway();
+    if s.hair.abs() + s.lift.abs() < 0.05 { return; }
+    let long = matches!(l.hair_style, "bob" | "shemagh");
+    let (y0, k) = if long { (-30.0, s.hair * if back { 0.019 } else { 0.007 }) } else { (-14.0, -s.hair * 0.016) };
+    let sy = if long { 1.0 - s.lift * if back { 0.012 } else { 0.003 } } else { 1.0 + s.lift * 0.011 };
+    c.translate(0.0, y0); c.transform(1.0, 0.0, k, sy, 0.0, 0.0); c.translate(0.0, -y0);
 }
 
 fn mao_details(c: &mut Ctx, l: &Look, lw: f32, sw: f32, hem: f32, t: f32) {
-    let cx = 5.0;
+    let cx = chest();
     c.begin_path(); c.move_to(cx - 9.0, -t - 6.0); c.line_to(cx + 11.0, -t - 6.0); c.line_to(cx + 10.0, -t + 1.0); c.line_to(cx - 8.0, -t + 1.0); c.close_path();
     fill_out(c, shade(l.jacket, 0.1), lw * 0.6);
     c.begin_path(); c.move_to(cx + 1.0, -t + 1.0); c.line_to(cx + 2.0, hem); stroke_out(c, lw * 0.5);
@@ -913,7 +978,7 @@ fn mao_details(c: &mut Ctx, l: &Look, lw: f32, sw: f32, hem: f32, t: f32) {
 }
 
 fn sweat_details(c: &mut Ctx, l: &Look, lw: f32, t: f32) {
-    let cx = 5.0;
+    let cx = chest();
     c.line_cap("round");
     c.begin_path(); c.move_to(cx - 10.0, -t - 4.0); c.quad_to(cx + 1.0, -t + 7.0, cx + 12.0, -t - 4.0);
     c.stroke_style(out()); c.line_width(6.0 + lw); c.stroke();
@@ -1525,7 +1590,7 @@ fn draw_head(c: &mut Ctx, l: &Look, e: &Ex, time: f32, lw: f32) {
         c.begin_path(); c.ellipse(20.0, 9.0, 3.5, 3.0, 0.0, 0.0, TAU, false); c.fill();
         c.restore();
     }
-    hair_front(c, l, lw);
+    c.save(); hair_sway(c, l, false); hair_front(c, l, lw); c.restore();
     if st != "bob" && st != "shemagh" { draw_ear(c, l, lw); }
     draw_face(c, l, e, time, lw);
     if l.glasses.is_some() { draw_glasses(c, l); }
@@ -1709,15 +1774,20 @@ fn draw_zs(c: &mut Ctx, x: f32, y: f32, s: f32, time: f32, facing: f32, alpha: f
 // ===================================================================== skeleton -> drawing
 /// draws the full figure in local space (feet at 0,0, facing +x). returns head centre in local space.
 fn render_body(c: &mut Ctx, def: &Def, l: &Look, p: &Pose, time: f32, lw: f32) -> [f32; 2] {
+    // squash from the feet, tumble about the waist, and a flat "turn" that narrows and mirrors the drawing like a spin seen side-on
     c.translate(p.ox, p.oy);
-    if p.rot != 0.0 { c.rotate(p.rot); }
+    if p.sx != 1.0 || p.sy != 1.0 { c.scale(p.sx, p.sy); }
+    if p.spin != 0.0 { c.translate(0.0, PIVOT); c.rotate(p.spin); c.translate(0.0, -PIVOT); }
+    let turn = { let y = p.yaw.cos(); if y.abs() < 0.4 { 0.4 * if y < 0.0 { -1.0 } else { 1.0 } } else { y } };
+    if turn != 1.0 { c.scale(turn, 1.0); }
+    let prev_tw = TW.with(|v| v.replace(p.tw));
     let (t, b) = (T_LEN, l.build);
     let (cl, sl) = (p.lean.cos(), p.lean.sin());
     let (hx, hy) = (p.hx, p.hy);
     let tp = |lx: f32, ly: f32| [hx + lx * cl - ly * sl, hy + lx * sl + ly * cl];
     let sw = 24.0 * b;
-    let sh_f = tp(-sw + 10.0, -t + 6.0);
-    let sh_b = tp(sw - 8.0, -t + 5.0);
+    let sh_f = tp(-sw + 10.0 + p.tw * 11.0 * b, -t + 6.0 + p.tw.abs() * 1.0);
+    let sh_b = tp(sw - 8.0 - p.tw * 11.0 * b, -t + 5.0);
     let nk = tp(5.0, -t - 3.0);
     let ha = p.lean * 0.5 + p.tilt;
     let (ch, shh) = (ha.cos(), ha.sin());
@@ -1731,8 +1801,8 @@ fn render_body(c: &mut Ctx, def: &Def, l: &Look, p: &Pose, time: f32, lw: f32) -
     if p.to_eyes { let e = to_pose(8.0, -2.0); t_f = [e[0] + 16.0, e[1] + 6.0]; t_b = [e[0] + 20.0, e[1] + 2.0]; }
     if p.lighter { t_b = if p.lighter_low { [t_f[0] + 22.0, t_f[1] + 34.0] } else { [t_f[0] + 20.0, t_f[1] + 8.0] }; }
     if p.wipe > 0.0 { let m = to_pose(15.0, 18.0); let k = (p.wipe * PI).sin(); t_b = [m[0] + 4.0 + 22.0 * (1.0 - k), m[1] + 4.0 + 30.0 * (1.0 - k)]; }
-    let arm_f = ik(sh_f[0], sh_f[1], t_f[0], t_f[1], UARM, FARM, 1.0);
-    let arm_b = ik(sh_b[0], sh_b[1], t_b[0], t_b[1], UARM, FARM, 1.0);
+    let arm_f = ik(sh_f[0], sh_f[1], t_f[0], t_f[1], UARM, FARM, p.el_f);
+    let arm_b = ik(sh_b[0], sh_b[1], t_b[0], t_b[1], UARM, FARM, p.el_b);
     let r_f = tp(5.0, 3.0);
     let r_b = tp(-6.0, 3.0);
     let leg_f = ik(r_f[0], r_f[1], p.f_f[0], p.f_f[1], THIGH, SHIN, -1.0);
@@ -1740,7 +1810,7 @@ fn render_body(c: &mut Ctx, def: &Def, l: &Look, p: &Pose, time: f32, lw: f32) -
 
     if p.aura > 0.0 { draw_aura(c, if def.sup.color.is_empty() { "#39ff6a" } else { def.sup.color }, hx, hy - 20.0, time, p.aura); }
 
-    c.save(); c.translate(head[0], head[1]); c.rotate(ha); hair_back(c, l, lw); c.restore();
+    c.save(); c.translate(head[0], head[1]); c.rotate(ha); hair_sway(c, l, true); hair_back(c, l, lw); c.restore();
 
     let prop_b_hook = |c: &mut Ctx, x: f32, y: f32, dx: f32, dy: f32| { if let Some(pb) = p.prop_b { draw_prop(c, pb, x, y, dx, dy, lw); } };
     draw_arm(c, l, &arm_b, lw, p.h_b, true, if p.prop_b.is_some() { Some(&prop_b_hook) } else { None });
@@ -1790,8 +1860,10 @@ fn render_body(c: &mut Ctx, def: &Def, l: &Look, p: &Pose, time: f32, lw: f32) -
         c.begin_path(); c.arc(arm_f[4] + 12.0, arm_f[5], 10.0 + 8.0 * p.glow + (time * 30.0).sin() * 2.0, 0.0, TAU); c.fill();
         c.restore();
     }
-    let (cr, sr) = (p.rot.cos(), p.rot.sin());
-    [p.ox + head[0] * cr - head[1] * sr, p.oy + head[0] * sr + head[1] * cr]
+    TW.with(|v| v.set(prev_tw));
+    let (cr, sr) = (p.spin.cos(), p.spin.sin());
+    let (qx, qy) = (head[0] * turn, head[1] - PIVOT);
+    [p.ox + (qx * cr - qy * sr) * p.sx, p.oy + (PIVOT + qx * sr + qy * cr) * p.sy]
 }
 
 struct TintGuard(f32, f32, bool);
@@ -1806,33 +1878,49 @@ impl Drop for TintGuard {
     fn drop(&mut self) { TG.with(|v| v.set(self.0)); TF.with(|v| v.set(self.1)); LO.with(|v| v.set(self.2)); }
 }
 
-/// drawFighter(ctx, def, pose, x, y, scale, facing, opts): (x, y) = bottom-centre between the feet.
+/// Draws a fighter in a named animation: (x, y) = bottom-centre between the feet.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_fighter(c: &mut Ctx, def: &Def, pose: &str, t: f32, time: f32, x: f32, y: f32, scale: f32, facing: f32, o: &DrawOpts) {
+    let (p, name) = pose_of(def, pose, t, time, o);
+    paint(c, def, &p, name == "greenout", time, x, y, scale, facing, o);
+}
+fn pose_of<'a>(def: &Def, pose: &'a str, t: f32, time: f32, o: &DrawOpts) -> (Pose, &'a str) {
     let mut name = alias(pose);
     if !known(name) { name = "idle"; }
-    let t = clamp01(if t.is_finite() { t } else { 0.0 });
+    (build_pose(name, clamp01(if t.is_finite() { t } else { 0.0 }), time, &def.look, def, o), name)
+}
+/// The same, smoothed by a rig: moves blend into each other and cloth and hair swing.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_rigged(c: &mut Ctx, def: &Def, rig: &mut anim::Rig, pose: &'static str, t: f32, act: u64, dt: f32, time: f32, x: f32, y: f32, scale: f32, facing: f32, look: f32, o: &DrawOpts) {
+    let (mut p, name) = pose_of(def, pose, t, time, o);
+    let k = rig.step(pose, act, p.body(), x, y, facing, dt);
+    p.set_body(&k);
+    if matches!(name, "idle" | "walk" | "crouch" | "block" | "crouchBlock") { p.tilt += look; } // keep an eye on the opponent
+    let prev = anim::set_sway(rig.sway());
+    paint(c, def, &p, name == "greenout", time, x, y, scale, facing, o);
+    anim::set_sway(prev);
+}
+#[allow(clippy::too_many_arguments)]
+fn paint(c: &mut Ctx, def: &Def, p: &Pose, sick: bool, time: f32, x: f32, y: f32, scale: f32, facing: f32, o: &DrawOpts) {
     let l = &def.look;
     let sc = (if scale.is_finite() && scale != 0.0 { scale } else { 1.0 }) * l.h;
     let f = if facing < 0.0 { -1.0 } else { 1.0 };
     let alpha = clamp01(o.alpha);
     if alpha <= 0.0 { return; }
-    let mut green = o.green;
-    if name == "greenout" { green = green.max(0.5); }
+    let green = if sick { o.green.max(0.5) } else { o.green };
     let _g = TintGuard::set((clamp01(green) * 10.0).round() / 10.0, (clamp01(o.flash) * 10.0).round() / 10.0, sc < 0.45);
     let prev_tc = TC.with(|v| v.replace(o.tint));
-    let p = build_pose(name, t, time, l, def, o);
     c.save();
     if alpha < 1.0 { c.mul_alpha(alpha); }
     c.translate(x, y);
     c.scale(sc * f, sc);
     if o.shadow {
-        let lying = p.rot != 0.0;
+        let lying = p.spin.abs() > 1.2;
         c.begin_path();
-        c.ellipse(if lying { p.ox - 96.0 } else { 2.0 }, 1.0, if lying { 118.0 } else { 46.0 }, 9.0, 0.0, 0.0, TAU, false);
+        c.ellipse(if lying { p.ox } else { 2.0 }, 1.0, if lying { 118.0 } else { 46.0 }, 9.0, 0.0, 0.0, TAU, false);
         c.fill_style("rgba(0,0,0,0.35)"); c.fill();
     }
-    let hp = render_body(c, def, l, &p, time, (1.15 / sc).max(3.0));
+    let hp = render_body(c, def, l, p, time, (1.15 / sc).max(3.0));
     c.restore();
     TC.with(|v| v.set(prev_tc));
     drop(_g);

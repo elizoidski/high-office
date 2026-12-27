@@ -2,6 +2,7 @@
 // The game is shared; `desktop` runs it as a Windows program and `web` runs it in a browser (WebAssembly).
 #![windows_subsystem = "windows"]
 #![allow(dead_code, clippy::too_many_arguments)]
+mod anim;
 mod audio;
 mod cheats;
 mod combat;
@@ -16,9 +17,14 @@ mod movelist;
 mod net;
 mod plat;
 mod roster;
+mod reel;
+mod set3d;
 mod stage;
 mod stash;
 mod ui;
+mod view;
+#[cfg(test)]
+mod tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop;
 #[cfg(target_arch = "wasm32")]

@@ -42,9 +42,15 @@ mod imp {
         pub enum KeyCode { $($k),* }
         impl KeyCode { pub fn from_code(s: &str) -> Option<KeyCode> { match s { $(stringify!($k) => Some(KeyCode::$k),)* _ => None } } }
     } }
-    keys! { ArrowLeft ArrowRight ArrowUp ArrowDown KeyA KeyB KeyC KeyD KeyE KeyH KeyI KeyJ KeyK KeyL KeyM KeyN KeyO KeyP KeyR KeyS KeyT KeyU KeyV KeyW KeyX KeyZ
+    keys! { ArrowLeft ArrowRight ArrowUp ArrowDown KeyA KeyB KeyC KeyD KeyE KeyF KeyG KeyH KeyI KeyJ KeyK KeyL KeyM KeyN KeyO KeyP KeyQ KeyR KeyS KeyT KeyU KeyV KeyW KeyX KeyZ
         Space ShiftLeft ShiftRight Tab Enter NumpadEnter Escape Backspace Period NumpadDecimal
         Digit0 Digit1 Digit2 Digit3 Digit4 Digit5 Digit6 Digit7 Digit8 Digit9 }
 }
 
 pub use imp::*;
+
+/// A note for whoever is looking at the console.
+pub fn log(s: &str) {
+    #[cfg(target_arch = "wasm32")] web_sys::console::warn_1(&s.into());
+    #[cfg(not(target_arch = "wasm32"))] eprintln!("{s}");
+}

@@ -117,7 +117,12 @@ struct Engine {
 // ---------------------------------------------------------------- the garage (port of js/garage/audio.js)
 /// Music generation id used for the garage jukebox.
 const GARAGE_GEN: u32 = u32::MAX;
-pub const STATIONS: [&str; 4] = ["LO-FI 4AM", "WAREHOUSE HOUSE", "DEEP AMBIENT", "OFF"];
+pub const STATIONS: [&str; 5] = ["LO-FI 4AM", "WAREHOUSE HOUSE", "DEEP AMBIENT", "OFF", "YOUR BEAT"];
+/// The beat machine: seven tracks of sixteen steps (0 = silent, more = which note) and a speed.
+pub const TRACKS: [&str; 7] = ["KICK", "SNARE", "CLAP", "HAT", "BASS", "KEYS", "LEAD"];
+#[derive(Clone, Copy, PartialEq)]
+pub struct Beat { pub on: [[u8; 16]; 7], pub bpm: f32 }
+impl Default for Beat { fn default() -> Self { Beat { on: [[0; 16]; 7], bpm: 96.0 } } }
 /// Plain biquad with directly-set coefficients (for the always-on FX chain and ambience).
 #[derive(Clone, Default)]
 struct Bq { b: [f32; 5], z: [f32; 4] }
@@ -169,6 +174,7 @@ struct GarageFx {
     station: usize, step: u64, next_t: f64, tempo: f64, detune: f32, boost: f32,
     hb_on: f32, hb_bpm: f32, hb_next: f64,
     lp_t: f32, lp: f32, wah_t: f32, wah: f32, wet_t: f32, wet: f32, lfo: f64, mus_t: f32, mus: f32,
+    beat: Beat, mot: (f32, f32), mot_now: (f32, f32), mot_ph: f64, mot_f: Bq,
     lpf: Bq, lp_cnt: u32, amb_f: Bq, buzz_f: Bq, hum_ph: f64, buzz_ph: f64, verb: Verb,
 }
 impl GarageFx {
@@ -176,7 +182,8 @@ impl GarageFx {
         let mut amb_f = Bq::default(); amb_f.set(FK::Low, 260.0, 1.0, sr);
         let mut buzz_f = Bq::default(); buzz_f.set(FK::Band, 2400.0, 6.0, sr);
         let mut lpf = Bq::default(); lpf.set(FK::Low, 20000.0, 0.7, sr);
-        GarageFx { station, step: 0, next_t: now + 0.1, tempo: 1.0, detune: 0.0, boost: 0.0, hb_on: 0.0, hb_bpm: 72.0, hb_next: 0.0,
+        let mut mot_f = Bq::default(); mot_f.set(FK::Low, 420.0, 0.9, sr);
+        GarageFx { beat: Beat::default(), mot: (60.0, 0.0), mot_now: (60.0, 0.0), mot_ph: 0.0, mot_f, station, step: 0, next_t: now + 0.1, tempo: 1.0, detune: 0.0, boost: 0.0, hb_on: 0.0, hb_bpm: 72.0, hb_next: 0.0,
             lp_t: 20000.0, lp: 20000.0, wah_t: 0.0, wah: 0.0, wet_t: 0.12, wet: 0.12, lfo: 0.0, mus_t: 0.32, mus: 0.32,
             lpf, lp_cnt: 0, amb_f, buzz_f, hum_ph: 0.0, buzz_ph: 0.0, verb: Verb::new(sr) }
     }
@@ -472,6 +479,15 @@ impl Engine {
     fn g_step(&mut self, t: f64, s: u64, station: usize, boost: f32) {
         use Wave::*;
         if station == 3 { return; }
+        if station == 4 {
+            let (on, i) = (self.garage.as_ref().map(|g| g.beat.on).unwrap_or([[0; 16]; 7]), (s % 16) as usize); const ROOT: [f32; 4] = [45.0, 41.0, 48.0, 43.0]; const PENTA: [f32; 6] = [0.0, 3.0, 5.0, 7.0, 10.0, 12.0]; let r = ROOT[(s / 16) as usize % 4];
+            if on[0][i] > 0 { self.g_kick(t, 0.46); } if on[1][i] > 0 { self.g_snare(t, 0.17); } if on[2][i] > 0 { for k in 0..3 { self.g_noise(t + k as f64 * 0.011, 0.09, FK::Band, 1500.0, 1200.0, 0.13, 1.4); } }
+            if on[3][i] > 0 { if on[3][i] > 1 { self.g_noise(t, 0.22, FK::High, 7500.0, 0.0, 0.06, 1.0); } else { self.g_hat(t, 0.07); } }
+            if on[4][i] > 0 { let m = r - 12.0 + [0.0, 7.0, 12.0][(on[4][i] as usize - 1) % 3]; self.g_tone(t, mtof(m), 0.24, Saw, 0.06, 0.0, 0.004); self.g_tone(t, mtof(m), 0.3, Sine, 0.16, 0.0, 0.004); }
+            if on[5][i] > 0 { let third = if r == 45.0 { 3.0 } else { 4.0 }; for iv in [0.0, third, 7.0, [10.0, 11.0, 14.0][(on[5][i] as usize - 1) % 3]] { self.g_ep(t, r + 12.0 + iv, 0.8, 0.8); } }
+            if on[6][i] > 0 { let m = 69.0 + PENTA[(on[6][i] as usize - 1) % 6]; self.g_tone(t, mtof(m), 0.2, Square, 0.028, 0.0, 0.004); self.g_tone(t + 0.18, mtof(m), 0.2, Square, 0.010, 0.0, 0.004); }
+            return;
+        }
         let bar = (s / 16) as usize; let b = (s % 16) as i32; let v = 1.0 + boost * 0.6;
         match station {
             0 => {
@@ -520,7 +536,7 @@ impl Engine {
             self.out = Some(GARAGE_GEN);
             self.g_step(nt, step, station, boost);
             self.out = None;
-            let bpm = (if station == 1 { 122.0 } else if station == 2 { 60.0 } else { 78.0 }) * tempo;
+            let bpm = (if station == 1 { 122.0 } else if station == 2 { 60.0 } else if station == 4 { self.garage.as_ref().unwrap().beat.bpm as f64 } else { 78.0 }) * tempo;
             let swing = if station == 0 { if step % 2 == 1 { 1.12 } else { 0.88 } } else { 1.0 };
             let g = self.garage.as_mut().unwrap();
             g.next_t = nt + 60.0 / bpm / 4.0 * swing; g.step += 1;
@@ -570,6 +586,28 @@ impl Engine {
             "pool" => { self.g_tone(t, 1900.0, 0.05, Sine, 0.25, 0.0, 0.005); self.g_tone(t + 0.5, 1700.0, 0.05, Sine, 0.15, 0.0, 0.005); self.g_tone(t + 1.1, 400.0, 0.12, Sine, 0.2, 200.0, 0.005); }
             "door" => self.g_noise(t, 1.2, FK::Low, 400.0, 200.0, 0.2, 1.0),
             "blackout" => { self.g_tone(t, 80.0, 2.5, Sine, 0.35, 30.0, 0.005); self.g_noise(t, 2.5, FK::Low, 600.0, 80.0, 0.15, 1.0); }
+            // the games in the garage
+            "clack" => { self.g_tone(t, 2300.0, 0.035, Sine, 0.22, 1700.0, 0.001); self.g_noise(t, 0.02, FK::Band, 3200.0, 0.0, 0.22, 2.0); }
+            "clack2" => { self.g_tone(t, 2100.0, 0.03, Sine, 0.07, 1700.0, 0.001); self.g_noise(t, 0.015, FK::Band, 3000.0, 0.0, 0.08, 2.0); }
+            "cushion" => self.g_noise(t, 0.05, FK::Low, 420.0, 0.0, 0.12, 1.0),
+            "pocket" => { self.g_noise(t, 0.06, FK::Low, 700.0, 0.0, 0.3, 1.0); for i in 0..4 { self.g_tone(t + 0.07 + i as f64 * 0.05, 520.0 - 60.0 * i as f32, 0.05, Tri, 0.09, 0.0, 0.002); } }
+            "throw" => self.g_swell(t, 0.16, 900.0, 2400.0, 0.12), "dart" => { self.g_noise(t, 0.03, FK::Low, 900.0, 0.0, 0.4, 1.0); self.g_tone(t, 210.0, 0.06, Tri, 0.2, 120.0, 0.001); }
+            "bounce" => { self.g_tone(t, 150.0, 0.12, Sine, 0.3, 78.0, 0.002); self.g_noise(t, 0.04, FK::Band, 500.0, 0.0, 0.14, 1.0); } "rim" => { for (f, g) in [(430.0, 0.10), (668.0, 0.07), (1130.0, 0.04)] { self.g_tone(t, f, 0.28, Sine, g, 0.0, 0.001); } }
+            "swish" => { self.g_noise(t, 0.3, FK::Band, 4200.0, 2200.0, 0.22, 0.9); }
+            "thud" => { self.g_tone(t, 120.0, 0.16, Sine, 0.42, 52.0, 0.002); self.g_noise(t, 0.06, FK::Low, 1100.0, 0.0, 0.34, 1.0); } "wham" => { self.g_tone(t, 105.0, 0.3, Sine, 0.6, 38.0, 0.002); self.g_noise(t, 0.12, FK::Low, 1700.0, 300.0, 0.5, 1.0); self.g_noise(t + 0.05, 0.3, FK::High, 5200.0, 0.0, 0.04, 1.0); }
+            "bell" => { for k in 0..3 { for (f, g) in [(1180.0, 0.10), (1790.0, 0.06), (2950.0, 0.03)] { self.g_tone(t + k as f64 * 0.17, f, 0.7, Sine, g, 0.0, 0.001); } } }
+            "blip" => self.g_tone(t, 720.0, 0.05, Square, 0.05, 980.0, 0.002), "blop" => self.g_tone(t, 420.0, 0.05, Square, 0.05, 300.0, 0.002), "coin" => { self.g_tone(t, 988.0, 0.07, Square, 0.05, 0.0, 0.002); self.g_tone(t + 0.07, 1319.0, 0.22, Square, 0.05, 0.0, 0.002); }
+            "crash" => { self.g_noise(t, 0.5, FK::Low, 2600.0, 200.0, 0.4, 0.8); self.g_tone(t, 200.0, 0.4, Saw, 0.08, 40.0, 0.002); } "lose" => { for (i, m) in [64.0, 60.0, 57.0, 52.0].into_iter().enumerate() { self.g_tone(t + i as f64 * 0.15, mtof(m), 0.2, Square, 0.05, 0.0, 0.003); } }
+            "win" => { for (i, m) in [60.0, 64.0, 67.0, 72.0, 76.0].into_iter().enumerate() { self.g_tone(t + i as f64 * 0.09, mtof(m), 0.3, Tri, 0.12, 0.0, 0.004); } }
+            "trophy" => { for (i, m) in [67.0, 72.0, 76.0, 79.0, 84.0].into_iter().enumerate() { self.g_tone(t + i as f64 * 0.11, mtof(m), 0.55, Tri, 0.11, 0.0, 0.004); self.g_tone(t + i as f64 * 0.11, mtof(m) * 2.0, 0.4, Sine, 0.04, 0.0, 0.004); } self.g_noise(t + 0.5, 0.9, FK::High, 6000.0, 9000.0, 0.05, 1.0); }
+            "horn" => { for (f, g) in [(349.0, 0.075), (440.0, 0.075), (523.0, 0.04)] { self.tone_o(Saw, f, 0.0, t, 0.55, g, 1.0, 0.0, 0.02); } } "beep" => { for k in 0..2 { self.g_tone(t + k as f64 * 0.12, 1250.0, 0.08, Square, 0.06, 0.0, 0.003); } }
+            "hop" => { self.g_noise(t, 0.16, FK::High, 2600.0, 5200.0, 0.14, 1.0); self.g_tone(t + 0.1, 90.0, 0.14, Sine, 0.3, 50.0, 0.004); } "skid" => { self.g_noise(t, 0.35, FK::Band, 1500.0, 1150.0, 0.12, 5.0); }
+            "cloth" => { self.g_swell(t, 0.8, 700.0, 2300.0, 0.3); } "shutter" => { for i in 0..22 { let ti = t + i as f64 * 0.105; let v = 0.10 + 0.05 * self.rnd(); self.g_noise(ti, 0.05, FK::Band, 620.0, 300.0, v, 1.2); } self.g_tone(t, 74.0, 2.3, Saw, 0.035, 82.0, 0.05); }
+            "bark" => { for k in 0..2 { let ti = t + k as f64 * 0.19; self.g_tone(ti, 330.0, 0.11, Saw, 0.10, 190.0, 0.008); self.g_noise(ti, 0.09, FK::Band, 950.0, 600.0, 0.24, 1.6); } } "whine" => { self.g_tone(t, 620.0, 0.5, Sine, 0.06, 980.0, 0.08); } "pant" => { for i in 0..5 { self.g_swell(t + i as f64 * 0.2, 0.16, 1200.0, 1700.0, 0.06); } }
+            "fuse" => { self.g_noise(t, 1.0, FK::High, 5200.0, 7000.0, 0.09, 1.0); } "rocket" => { self.g_tone(t, 700.0, 1.2, Sine, 0.05, 2300.0, 0.05); self.g_noise(t, 1.2, FK::Band, 1400.0, 3000.0, 0.09, 1.0); }
+            "boom" => { self.g_tone(t, 95.0, 0.9, Sine, 0.5, 30.0, 0.003); self.g_noise(t, 0.7, FK::Low, 1500.0, 120.0, 0.42, 0.8); for _ in 0..14 { let ti = t + 0.25 + self.rnd() as f64 * 0.9; let g = 0.03 + self.rnd() * 0.05; self.g_noise(ti, 0.03, FK::High, 4500.0, 0.0, g, 1.0); } }
+            "tin" => { for (f, g) in [(1650.0, 0.09), (2480.0, 0.07), (3900.0, 0.04)] { self.g_tone(t, f, 0.12, Tri, g, f * 0.9, 0.001); } self.g_noise(t, 0.05, FK::High, 3200.0, 0.0, 0.14, 1.0); } "sizzle" => { self.g_noise(t, 0.7, FK::High, 4200.0, 6500.0, 0.07, 1.0); }
+            "cheer" => { self.g_swell(t, 1.5, 900.0, 1300.0, 0.26); for _ in 0..16 { let ti = t + 0.1 + self.rnd() as f64 * 1.1; self.g_noise(ti, 0.03, FK::Band, 1700.0, 0.0, 0.13, 1.2); } }
             "wake" => { self.g_tone(t, 330.0, 1.2, Sine, 0.06, 0.0, 0.4); self.g_tone(t + 0.2, 494.0, 1.2, Sine, 0.05, 0.0, 0.4); }
             _ => {}
         }
@@ -638,6 +676,9 @@ impl Engine {
                 mix += g.amb_f.run(n) * 0.05;
                 g.hum_ph = (g.hum_ph + 58.0 * dt) % 1.0; mix += (g.hum_ph * 2.0 * PI).sin() as f32 * 0.012;
                 g.buzz_ph = (g.buzz_ph + 120.0 * dt) % 1.0; mix += g.buzz_f.run((2.0 * g.buzz_ph - 1.0) as f32) * 0.006;
+                // the engine of whatever is being driven: a rough tone whose pitch follows the revs
+                let km = 1.0 - (-1.0 / (0.05 * sr)).exp(); g.mot_now.0 += (g.mot.0 - g.mot_now.0) * km; g.mot_now.1 += (g.mot.1 - g.mot_now.1) * km;
+                if g.mot_now.1 > 0.0005 { g.mot_ph = (g.mot_ph + g.mot_now.0 as f64 * dt) % 1.0; let p = g.mot_ph as f32; let x = (2.0 * p - 1.0) * 0.6 + if p < 0.5 { 0.35 } else { -0.35 } + ((p * 0.5 + 0.25) * 2.0 * PI as f32).sin() * 0.4 + n * 0.08; mix += g.mot_f.run(x) * g.mot_now.1; }
                 let (k3, k1, k5) = (1.0 - (-1.0 / (0.3 * sr)).exp(), 1.0 - (-1.0 / (0.1 * sr)).exp(), 1.0 - (-1.0 / (0.5 * sr)).exp());
                 g.lp += (g.lp_t - g.lp) * k3; g.wah += (g.wah_t - g.wah) * k1; g.wet += (g.wet_t - g.wet) * k5; g.mus += (g.mus_t - g.mus) * k5;
                 if g.lp_cnt == 0 { g.lpf.set(FK::Low, g.lp, 0.7, sr); }
@@ -708,7 +749,12 @@ fn fill(d: &mut [f32], ch: usize) {
 }
 fn with<F: FnOnce(&mut Engine)>(f: F) { if let Some(m) = ENGINE.get() { if let Ok(mut e) = m.lock() { f(&mut e); } } }
 
+static HUSH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// While on, nothing asked for makes a sound (the fights behind the title screen are silent).
+pub fn hush(on: bool) { HUSH.store(on, std::sync::atomic::Ordering::Relaxed); }
+fn hushed() -> bool { HUSH.load(std::sync::atomic::Ordering::Relaxed) }
 pub fn sfx(name: &str) {
+    if hushed() { return; }
     with(|e| {
         if e.muted { return; }
         let t = e.time;
@@ -721,6 +767,7 @@ pub fn sfx(name: &str) {
 const SFX_NAMES: [&str; 25] = ["hit", "heavy", "block", "whiff", "jump", "land", "ko", "round", "fight", "special", "super", "select", "confirm",
     "back", "bubble", "lighter", "inhale", "cough", "cheer", "greenout", "parry", "trip", "gulp", "drop", "select"];
 pub fn music(track: &str) {
+    if hushed() { return; }
     let tr: Option<&'static str> = ["menu", "fight", "boss", "victory"].into_iter().find(|t| *t == track);
     with(|e| e.want = tr);
 }
@@ -735,6 +782,16 @@ pub fn garage_enter(station: usize) { with(|e| { e.want = None; let g = GarageFx
 pub fn garage_exit() { with(|e| { e.garage = None; e.voices.retain(|v| v.music != Some(GARAGE_GEN)); }); }
 pub fn garage_station(i: usize) { with(|e| { if let Some(g) = e.garage.as_mut() { g.station = i; g.step = 0; } let t = e.time; e.g_sfx("station", t + 0.005); }); }
 pub fn garage_sfx(name: &str) { with(|e| { if e.muted { return; } let t = e.time; e.g_sfx(name, t + 0.01); }); }
+/// The beat machine's pattern (played by the last station).
+pub fn garage_beat(b: Beat) { with(|e| if let Some(g) = e.garage.as_mut() { g.beat = b; }); }
+/// Where the jukebox is: steps played so far, and steps per second (0 when it is off).
+pub fn garage_pos() -> (f32, f32) {
+    let mut out = (0.0, 0.0);
+    with(|e| { let now = e.time; if let Some(g) = &e.garage { let bpm = match g.station { 1 => 122.0, 2 => 60.0, 3 => return, 4 => g.beat.bpm, _ => 78.0 }; let rate = bpm / 15.0 * g.tempo as f32; out = ((g.step % 4096) as f32 - (g.next_t - now) as f32 * rate, rate); } });
+    out
+}
+/// The engine you hear while driving: pitch and loudness.
+pub fn garage_motor(freq: f32, vol: f32) { with(|e| if let Some(g) = e.garage.as_mut() { g.mot = (freq.clamp(30.0, 900.0), vol.clamp(0.0, 0.3)); }); }
 /// Driven every frame by the trip channels.
 pub fn garage_fx(muffle: f32, wah: f32, reverb: f32, slow: f32, music: f32, pulse: f32, hr: f32) {
     with(|e| {
