@@ -7,7 +7,7 @@ use femtovg::Color;
 use crate::fighter::*;
 use crate::game::Game;
 use crate::gfx::*;
-use crate::roster::{draw_fighter, DrawOpts};
+use crate::roster::{draw_fighter, draw_rigged, DrawOpts};
 
 fn fd(c: &mut Ctx, size: f32) { c.font_spec(FontSpec { size, display: true, bold: false, italic: false }); }
 fn fb(c: &mut Ctx, size: f32, bold: bool) { c.font_spec(FontSpec { size, display: false, bold, italic: false }); }
@@ -608,7 +608,12 @@ impl Game {
         c.restore();
     }
 
-    pub fn draw_fighter_full(&self, c: &mut Ctx, fi: usize) {
+    pub fn draw_fighter_full(&mut self, c: &mut Ctx, fi: usize) {
+        let mut rig = std::mem::take(&mut self.rigs[fi]);
+        self.draw_with_rig(c, fi, &mut rig);
+        self.rigs[fi] = rig;
+    }
+    fn draw_with_rig(&self, c: &mut Ctx, fi: usize, rig: &mut crate::anim::Rig) {
         let f = &self.fs[fi];
         self.draw_power_aura(c, f);
         self.draw_aura(c, fi);
@@ -635,7 +640,14 @@ impl Game {
                 c.scale(x.sx, x.sy);
                 c.translate(-f.x, -f.y);
             }
-            draw_fighter(c, f.def, pn, pt, self.t, f.x, f.y, f.sz, f.facing, &o);
+            // freeze frames hold the pose while the one who was hit rattles
+            let frozen = self.hitstop > 0.0 || self.paused;
+            let dt = if frozen { 0.0 } else { self.dt.min(0.05) * self.slowmo };
+            let rattle = if self.hitstop > 0.0 && !self.paused && matches!(f.state, "hit" | "launched" | "ko" | "blockstun") {
+                (if (self.t * 60.0) as i32 % 2 == 0 { 1.0 } else { -1.0 }) * (2.0 + 26.0 * self.hitstop).min(6.0) } else { 0.0 };
+            let look = self.fs.get(1 - fi).map(|o| { // glance up or down at an airborne opponent
+                let (dx, dy) = (((o.x - f.x) * f.facing).max(60.0), (o.y - f.y) * 0.8); clamp((dy / dx).atan() * 0.55, -0.42, 0.3) }).unwrap_or(0.0);
+            draw_rigged(c, f.def, rig, pn, pt, f.act_id, dt, self.t, f.x + rattle, f.y, f.sz, f.facing, look, &o);
             c.restore();
         }
         self.draw_slash(c, fi);

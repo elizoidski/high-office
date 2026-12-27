@@ -24,7 +24,7 @@ use crate::{audio, fighter, game, gfx, input, stash, H, W};
 
 /// Command-line options for automated testing: `--shot out.png --frames 120 --fight 3 --auto`.
 #[derive(Default, Clone)]
-pub struct Opts { pub shot: Option<String>, pub frames: u32, pub fight: Option<usize>, pub auto: bool, pub state: Option<String>, pub fin: Option<String>, pub taps: Vec<(u32, input::A)>, pub garage: Option<String>,
+pub struct Opts { pub shot: Option<String>, pub frames: u32, pub fight: Option<usize>, pub auto: bool, pub state: Option<String>, pub fin: Option<String>, pub taps: Vec<(u32, input::A)>, pub garage: Option<String>, pub sheet: Option<String>, pub burst: Option<(u32, u32)>,
     pub net: Option<String>, pub net_ticks: Option<u32>, pub bot: Option<u64>, pub loss: f32, pub dt: Option<f32>, pub poke: Option<u32>, pub weak: bool, pub net_at: u32, pub size: Option<(u32, u32)> }
 
 struct Gfx { context: PossiblyCurrentContext, surface: Surface<WindowSurface>, window: Window, ctx: Ctx }
@@ -212,25 +212,33 @@ impl App {
         let c = &mut g.ctx;
         c.begin_frame(size.width, size.height, W, H);
         self.game.frame(c, dt, pads);
+        if let Some(s) = &self.opts.sheet { pose_sheet(c, s, self.game.t); }
         c.end_frame();
         if let Some(path) = &self.opts.shot {
             let net_done = self.opts.net_ticks.map(|n| self.game.net.tick >= n);
             if net_done == Some(true) { self.net_tail += 1; }
             if net_done.map(|_| self.net_tail > 240 || self.frame > 400_000).unwrap_or(self.frame >= self.opts.frames.max(2)) {
                 if self.opts.net.is_some() { let _ = std::fs::write(format!("{path}.log"), format!("desyncs {}\n{}\n", self.game.net.desyncs, self.game.net.log.join("\n"))); }
-                let res = c.cv.screenshot().map_err(|e| format!("{e:?}")).and_then(|img| {
-                    let (buf, w, h) = img.into_contiguous_buf();
-                    let bytes: Vec<u8> = buf.iter().flat_map(|p| [p.r, p.g, p.b, 255]).collect();
-                    let im = femtovg::img::RgbaImage::from_raw(w as u32, h as u32, bytes).ok_or("raw")?;
-                    im.save_with_format(path, femtovg::img::ImageFormat::Png).map_err(|e| format!("{e:?} ({w}x{h})"))
-                });
-                if let Err(e) = res { let _ = std::fs::write(format!("{path}.err.txt"), e); }
+                save_shot(c, path);
                 el.exit();
+            } else if let Some((n, step)) = self.opts.burst { // the n frames before the last one, `step` apart: path.0.png, path.1.png ...
+                let left = self.opts.frames.saturating_sub(self.frame);
+                if left % step == 0 && left / step <= n { save_shot(c, &format!("{path}.{}.png", n - left / step)); }
             }
         }
         g.surface.swap_buffers(&g.context).expect("swap");
         if self.game.quit { el.exit(); }
     }
+}
+
+fn save_shot(c: &mut Ctx, path: &str) {
+    let res = c.cv.screenshot().map_err(|e| format!("{e:?}")).and_then(|img| {
+        let (buf, w, h) = img.into_contiguous_buf();
+        let bytes: Vec<u8> = buf.iter().flat_map(|p| [p.r, p.g, p.b, 255]).collect();
+        let im = femtovg::img::RgbaImage::from_raw(w as u32, h as u32, bytes).ok_or("raw")?;
+        im.save_with_format(path, femtovg::img::ImageFormat::Png).map_err(|e| format!("{e:?} ({w}x{h})"))
+    });
+    if let Err(e) = res { let _ = std::fs::write(format!("{path}.err.txt"), e); }
 }
 
 pub fn run() {
@@ -254,6 +262,8 @@ pub fn run() {
                 i += 1;
             }
             "--garage" => { opts.garage = args.get(i + 1).cloned(); i += 1; } // --state garage --garage "enter;use acid;step 100"
+            "--burst" => { opts.burst = args.get(i + 1).and_then(|s| s.split_once('x')).and_then(|(a, b)| Some((a.parse().ok()?, b.parse::<u32>().ok()?.max(1)))); i += 1; } // --burst 12x4
+            "--sheet" => { opts.sheet = args.get(i + 1).cloned(); i += 1; } // --sheet jab,cross,kick: one row per animation, for checking poses by eye
             "--net" => { opts.net = args.get(i + 1).cloned(); i += 1; }
             "--netticks" => { opts.net_ticks = args.get(i + 1).and_then(|s| s.parse().ok()); i += 1; }
             "--bot" => { opts.bot = args.get(i + 1).and_then(|s| s.parse().ok()); i += 1; }
@@ -286,4 +296,25 @@ pub fn run() {
     let mut app = App { gfx: None, game, pads: if opts.shot.is_some() { None } else { gilrs::Gilrs::new().ok() }, last: Instant::now(), frame: 0, opts, started: false,
         cursor: (0.0, 0.0), focused: true, locked: false, net_tail: 0 };
     el.run_app(&mut app).expect("run");
+}
+
+/// Every named animation as a row of evenly spaced frames. "3:jab" draws ladder opponent 3 instead of the player.
+fn pose_sheet(c: &mut Ctx, list: &str, time: f32) {
+    c.reset_transform();
+    c.fill_style("#8a93a6"); c.fill_rect(0.0, 0.0, W, H);
+    let names: Vec<&str> = list.split(',').collect();
+    let (rows, cols) = (names.len() as f32, 10);
+    let rh = H / rows; let sc = (rh / 300.0).min(0.9);
+    for (r, n) in names.iter().enumerate() {
+        let (who, name) = n.split_once(':').and_then(|(a, b)| a.parse::<usize>().ok().map(|i| (Some(i), b))).unwrap_or((None, n));
+        let def = who.and_then(|i| crate::roster::ladder().get(i)).unwrap_or(&crate::roster::roster().player);
+        let y = (r as f32 + 1.0) * rh - 24.0 * sc;
+        c.stroke_style("#5c6476"); c.line_width(1.0); c.begin_path(); c.move_to(0.0, y); c.line_to(W, y); c.stroke();
+        for i in 0..cols {
+            let t = i as f32 / (cols - 1) as f32;
+            let x = (i as f32 + 0.45) * W / cols as f32;
+            crate::roster::draw_fighter(c, def, name, t, time, x, y, sc, 1.0, &crate::roster::DrawOpts::default());
+        }
+        c.font("600 14px Arial"); c.text_align("left"); c.fill_style("#10131a"); c.fill_text(name, 6.0, r as f32 * rh + 16.0);
+    }
 }

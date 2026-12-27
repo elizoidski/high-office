@@ -38,6 +38,8 @@ pub struct Game {
     pub ml: crate::movelist::MoveList, pub cheats: crate::cheats::Cheats,
     pub garage: Option<Box<crate::garage::Garage>>, pub garage_script: Option<String>,
     pub net: crate::net::Net,
+    /// smoothed animation state, one per fighter (drawing only: never part of the simulation)
+    pub rigs: [crate::anim::Rig; 2],
 }
 
 /// Set by the screenshot test mode: nothing is written to disk.
@@ -55,7 +57,7 @@ impl Game {
             cb: CombatS { impact_frames: true, ..Default::default() }, stash: Stash::default(), input: Input::default(), remote: Remote::default(),
             ui: Default::default(), stage: Default::default(), fin: Default::default(),
             fight_called: false, hotboxed: false, greened_now: false, over_delay: 2.2, ladder_save: None, quit: false, open_garage: false, fight_seq: 0,
-            ml: Default::default(), cheats: Default::default(), garage: None, garage_script: None, net: Default::default(),
+            ml: Default::default(), cheats: Default::default(), garage: None, garage_script: None, net: Default::default(), rigs: Default::default(),
         };
         g.load();
         g.opponent = roster::ladder().get(g.ladder_index);

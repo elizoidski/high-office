@@ -283,14 +283,14 @@ impl Game {
             self.cb.impact(x, floor - 60.0, 80.0, now);
         } else if st == "launched" {
             let vx = self.fs[fi].vx;
-            self.fs[fi].gb = false;
+            self.fs[fi].gb = false; self.fs[fi].roll_dir = 0.0;
             self.set_st(fi, "down");
             let f = &mut self.fs[fi];
             f.juggle = 0; f.kbx = vx * 0.4; f.wb = false;
             sfx("land"); shake!(self, 5.0); self.cb.dust(x, floor, 7);
         } else if st == "ko" {
             let f = &mut self.fs[fi];
-            f.vx = 0.0; f.kbx = 0.0;
+            f.vx = 0.0; f.kbx = f.facing * -120.0; f.land_t = f.state_t.max(0.11);
             sfx("land"); shake!(self, 7.0); self.cb.dust(x, floor, 9);
         } else if st == "special" && self.fs[fi].sp.as_ref().map(|s| s.kind == "uppercut" || s.kind == "slam").unwrap_or(false) {
             self.sp_land(fi);
@@ -468,7 +468,7 @@ impl Game {
         let f = &mut self.fs[fi];
         f.thr = Some(Thr { grabbed: false, back, thrown: false, g_t: 0.0 });
         f.act_id = act; f.last_connect = false;
-        f.thr_pose = "punch"; f.thr_pose_t = 0.0;
+        f.thr_pose = "reach"; f.thr_pose_t = 0.0;
     }
     fn do_throw(&mut self, fi: usize) {
         let oi = 1 - fi;
@@ -477,7 +477,7 @@ impl Game {
         self.fs[fi].vx = 0.0;
         let (floor, aw) = (self.floor_y, self.arena_w);
         if !s.grabbed {
-            self.fs[fi].thr_pose = "punch"; self.fs[fi].thr_pose_t = clamp(t / 0.25, 0.0, 0.6);
+            self.fs[fi].thr_pose = "reach"; self.fs[fi].thr_pose_t = if t < 0.16 { t / 0.16 * 0.6 } else { 0.6 + (t - 0.16) / 0.34 * 0.4 };
             if (0.08..0.16).contains(&t) && self.can_throw(fi) {
                 s.grabbed = true; s.g_t = t; self.fs[fi].last_connect = true;
                 self.set_st(oi, "hit");
@@ -512,8 +512,8 @@ impl Game {
                 return;
             }
         }
-        if gt < 0.35 { self.fs[fi].thr_pose = "heavy"; self.fs[fi].thr_pose_t = clamp(gt / 0.35, 0.0, 0.6); }
-        else { self.fs[fi].thr_pose = "kick"; self.fs[fi].thr_pose_t = clamp(0.5 + (gt - 0.35) / 0.3, 0.0, 1.0); }
+        if gt < 0.35 { self.fs[fi].thr_pose = "lift"; self.fs[fi].thr_pose_t = clamp(gt / 0.33, 0.0, 1.0); }
+        else { self.fs[fi].thr_pose = "toss"; self.fs[fi].thr_pose_t = clamp((gt - 0.35) / 0.3, 0.0, 1.0); }
         if !s.thrown && gt >= 0.35 {
             s.thrown = true;
             if self.fs[oi].held_by {
@@ -1012,15 +1012,15 @@ impl Game {
             "slam" => self.sp_slam(fi, &mut s),
             "teleport" => self.sp_teleport(fi, &mut s),
             "beam" => self.sp_beam(fi, &mut s),
-            "shield" => { let f = &mut self.fs[fi]; f.vx = 0.0; f.sp_pose = "special"; f.sp_pose_t = clamp(s.t / 0.3, 0.0, 1.0); s.t >= 0.3 }
+            "shield" => { let f = &mut self.fs[fi]; f.vx = 0.0; f.sp_pose = "guardup"; f.sp_pose_t = clamp(s.t / 0.3, 0.0, 1.0); s.t >= 0.3 }
             "grab" => self.sp_grab(fi, &mut s),
             "summon" => {
-                { let f = &mut self.fs[fi]; f.vx = 0.0; f.sp_pose = "special"; f.sp_pose_t = clamp(s.t / 0.5, 0.0, 1.0); }
+                { let f = &mut self.fs[fi]; f.vx = 0.0; f.sp_pose = "summon"; f.sp_pose_t = clamp(s.t / 0.55, 0.0, 1.0); }
                 if !s.fired && s.t >= 0.3 { s.fired = true; self.spawn_summon(fi, &s.d); self.fs[fi].cd_sum = 1.5; }
                 s.t >= 0.6
             }
             _ => { // projectile
-                { let f = &mut self.fs[fi]; f.vx = 0.0; f.sp_pose = "special"; f.sp_pose_t = clamp(s.t / 0.45, 0.0, 1.0); }
+                { let f = &mut self.fs[fi]; f.vx = 0.0; f.sp_pose = "throwout"; f.sp_pose_t = if s.t < 0.2 { s.t / 0.2 * 0.48 } else { 0.48 + (s.t - 0.2) / 0.28 * 0.52 }; }
                 if !s.fired && s.t >= 0.2 { s.fired = true; self.spawn_proj(fi, &s.d); self.fs[fi].cd_proj = 1.2; }
                 s.t >= 0.48
             }
@@ -1047,29 +1047,29 @@ impl Game {
     fn sp_dash(&mut self, fi: usize, s: &mut SpS) -> bool {
         let t = s.t;
         let f = &mut self.fs[fi];
-        if t < 0.12 { f.vx = 0.0; f.sp_pose = "special"; f.sp_pose_t = (t / 0.12) * 0.3; return false; }
+        if t < 0.12 { f.vx = 0.0; f.sp_pose = "rushdown"; f.sp_pose_t = (t / 0.12) * 0.12; return false; }
         if s.stop_t.is_none() && t < 0.4 {
-            f.vx = f.facing * 1450.0; f.sp_pose = "punch"; f.sp_pose_t = 0.5; s.dashing = true;
+            f.vx = f.facing * 1450.0; f.sp_pose = "rushdown"; f.sp_pose_t = 0.36 + (t - 0.12) * 0.6; s.dashing = true;
             s.box_def = Some([0.0, -205.0, 115.0, 150.0]);
             s.params = Some(HitP { dmg: s.d.dmg, lvl: "mid", hs: 0.45, bs: 0.22, kb: 380.0, str_: 0.8, color: Some(s.d.color), ..Default::default() });
             return false;
         }
         s.dashing = false; s.box_def = None; f.vx = 0.0;
         let stop = *s.stop_t.get_or_insert(0.4);
-        f.sp_pose = "punch"; f.sp_pose_t = clamp(0.6 + (t - stop), 0.0, 1.0);
+        f.sp_pose = "rushdown"; f.sp_pose_t = clamp(0.6 + (t - stop) * 1.4, 0.0, 1.0);
         t >= stop + if s.blocked { 0.42 } else if s.hit { 0.22 } else { 0.3 }
     }
     fn sp_uppercut(&mut self, fi: usize, s: &mut SpS) -> bool {
         let t = s.t; let floor = self.floor_y;
         let f = &mut self.fs[fi];
-        f.sp_pose = "heavy";
+        f.sp_pose = "rocketup";
         if !s.jumped {
-            f.vx = 0.0; f.sp_pose_t = 0.2;
+            f.vx = 0.0; f.sp_pose_t = 0.04;
             if t >= 0.05 { s.jumped = true; f.on_ground = false; f.y = floor - 1.0; f.vy = -1150.0; f.vx = f.facing * 140.0; sfx("whiff"); }
             return false;
         }
-        if s.landed { s.box_def = None; f.sp_pose_t = 1.0; return s.t - s.land_t >= 0.22; }
-        f.sp_pose_t = clamp(0.45 + t, 0.0, 1.0);
+        if s.landed { s.box_def = None; f.sp_pose = "land"; f.sp_pose_t = clamp((s.t - s.land_t) / 0.22, 0.0, 1.0); return s.t - s.land_t >= 0.22; }
+        f.sp_pose_t = clamp(0.3 + (t - 0.05) * 1.1, 0.0, 0.8);
         s.box_def = if !s.hit && f.vy < 100.0 { Some([0.0, -270.0, 95.0, 240.0]) } else { None };
         s.params = Some(HitP { dmg: s.d.dmg, lvl: "mid", hs: 0.5, bs: 0.24, kb: 140.0, launch: -1100.0, str_: 0.9, color: Some(s.d.color), ..Default::default() });
         false
@@ -1078,17 +1078,17 @@ impl Game {
         let t = s.t; let floor = self.floor_y;
         let f = &mut self.fs[fi];
         if !s.jumped {
-            f.vx = 0.0; f.sp_pose = "crouch"; f.sp_pose_t = 1.0;
+            f.vx = 0.0; f.sp_pose = "leap"; f.sp_pose_t = 0.05;
             if t >= 0.1 { s.jumped = true; f.on_ground = false; f.y = floor - 1.0; f.vy = -900.0; f.vx = f.facing * 300.0; sfx("jump"); }
             return false;
         }
-        if s.landed { s.box_def = None; f.sp_pose = "crouch"; f.sp_pose_t = 1.0; return t - s.land_t >= 0.3; }
+        if s.landed { s.box_def = None; f.sp_pose = "meteorland"; f.sp_pose_t = clamp((t - s.land_t) / 0.3, 0.0, 1.0); return t - s.land_t >= 0.3; }
         if !s.diving {
-            f.sp_pose = "jump"; f.sp_pose_t = 0.5;
+            f.sp_pose = "leap"; f.sp_pose_t = clamp(0.3 + (t - 0.1) * 2.0, 0.0, 1.0);
             if f.vy >= -50.0 || t > 0.5 { s.diving = true; f.vy = 1900.0; f.vx = f.facing * 120.0; }
             return false;
         }
-        f.sp_pose = "air"; f.sp_pose_t = 0.6;
+        f.sp_pose = "meteor"; f.sp_pose_t = clamp((t - 0.35) * 5.0, 0.0, 1.0);
         s.box_def = if s.hit { None } else { Some([-30.0, -120.0, 130.0, 120.0]) };
         s.params = Some(HitP { dmg: (s.d.dmg * 0.7).round(), lvl: "overhead", hs: 0.4, bs: 0.2, kb: 200.0, knock: -380.0, str_: 0.8, color: Some(s.d.color), ..Default::default() });
         false
@@ -1098,7 +1098,7 @@ impl Game {
         self.fs[fi].vx = 0.0;
         if t < 0.2 {
             let f = &mut self.fs[fi];
-            f.alpha = 1.0 - t / 0.2; f.invul_t = f.invul_t.max(0.05); f.sp_pose = "special"; f.sp_pose_t = (t / 0.2) * 0.5; return false;
+            f.alpha = 1.0 - t / 0.2; f.invul_t = f.invul_t.max(0.05); f.sp_pose = "roll"; f.sp_pose_t = (t / 0.2) * 0.5; return false;
         }
         if !s.moved {
             s.moved = true;
@@ -1115,8 +1115,8 @@ impl Game {
             self.stash.puff(x, floor - 110.0, 8, s.d.color); sfx("whiff");
         }
         let f = &mut self.fs[fi];
-        if t < 0.28 { f.alpha = (t - 0.2) / 0.08; f.invul_t = f.invul_t.max(0.02); f.sp_pose = "kick"; f.sp_pose_t = 0.2; return false; }
-        f.alpha = 1.0; f.sp_pose = "kick"; f.sp_pose_t = clamp(0.3 + (t - 0.28) * 1.75, 0.0, 1.0);
+        if t < 0.28 { f.alpha = (t - 0.2) / 0.08; f.invul_t = f.invul_t.max(0.02); f.sp_pose = "backfist"; f.sp_pose_t = 0.15 + (t - 0.2) / 0.08 * 0.17; return false; }
+        f.alpha = 1.0; f.sp_pose = "backfist"; f.sp_pose_t = if t < 0.38 { 0.33 + (t - 0.28) * 2.7 } else { 0.6 + (t - 0.38) / 0.3 * 0.4 };
         s.box_def = if !s.hit && t < 0.38 { Some([10.0, -190.0, 115.0, 120.0]) } else { None };
         s.params = Some(HitP { dmg: s.d.dmg, lvl: "mid", hs: 0.45, bs: 0.2, kb: 300.0, str_: 0.75, color: Some(s.d.color), ..Default::default() });
         t >= 0.68
@@ -1124,17 +1124,17 @@ impl Game {
     fn sp_beam(&mut self, fi: usize, s: &mut SpS) -> bool {
         let t = s.t;
         let f = &mut self.fs[fi];
-        f.vx = 0.0; f.sp_pose = "special";
+        f.vx = 0.0; f.sp_pose = "beam";
         if t < 0.25 { f.sp_pose_t = (t / 0.25) * 0.5; return false; }
         if t < 0.85 {
-            f.sp_pose_t = 0.6; s.beam_on = true;
+            f.sp_pose_t = 0.58 + (t - 0.25) / 0.6 * 0.27; s.beam_on = true;
             let tick = ((t - 0.25) / 0.12).floor() as i32;
             if tick != s.tick { s.tick = tick; s.hit = false; }
             s.box_def = if s.hit { None } else { Some([55.0, -190.0, 450.0, 50.0]) };
             s.params = Some(HitP { dmg: (s.d.dmg / 5.0).round().max(6.0), lvl: "mid", hs: 0.22, bs: 0.14, kb: 70.0, str_: 0.35, color: Some(s.d.color), ..Default::default() });
             return false;
         }
-        s.beam_on = false; s.box_def = None; f.sp_pose_t = 0.9;
+        s.beam_on = false; s.box_def = None; f.sp_pose_t = 0.85 + (t - 0.85) * 0.5;
         t >= 1.15
     }
     fn can_grab(&self, fi: usize) -> bool {
@@ -1145,7 +1145,7 @@ impl Game {
     fn sp_grab(&mut self, fi: usize, s: &mut SpS) -> bool {
         let t = s.t; let oi = 1 - fi; let (floor, aw) = (self.floor_y, self.arena_w);
         if !s.grabbed {
-            { let f = &mut self.fs[fi]; f.vx = 0.0; f.sp_pose = "punch"; f.sp_pose_t = clamp(t / 0.3, 0.0, 1.0); }
+            { let f = &mut self.fs[fi]; f.vx = 0.0; f.sp_pose = "reach"; f.sp_pose_t = if t < 0.22 { t / 0.22 * 0.6 } else { 0.6 + (t - 0.22) }; }
             if (0.1..0.22).contains(&t) && self.can_grab(fi) {
                 s.grabbed = true; s.g_t = t; s.hit = true; self.fs[fi].last_connect = true;
                 self.set_st(oi, "hit");
@@ -1164,8 +1164,8 @@ impl Game {
         }
         {
             let f = &mut self.fs[fi];
-            if gt < 0.4 { f.sp_pose = "heavy"; f.sp_pose_t = clamp(gt / 0.4, 0.0, 0.6); }
-            else { f.sp_pose = "kick"; f.sp_pose_t = clamp(0.5 + (gt - 0.4) / 0.3, 0.0, 1.0); }
+            if gt < 0.4 { f.sp_pose = "lift"; f.sp_pose_t = clamp(gt / 0.38, 0.0, 1.0); }
+            else { f.sp_pose = "toss"; f.sp_pose_t = clamp((gt - 0.4) / 0.32, 0.0, 1.0); }
         }
         if !s.thrown && gt >= 0.4 {
             s.thrown = true;
@@ -1226,7 +1226,7 @@ impl Game {
         self.fs[fi].invul_t = self.fs[fi].invul_t.max(0.1);
         if s.phase == "freeze" { s.phase = "dash"; s.t = 0.0; }
         if s.phase == "dash" {
-            { let f = &mut self.fs[fi]; f.sup_pose = "punch"; f.sup_pose_t = 0.45; f.vx = f.facing * 1500.0; }
+            { let f = &mut self.fs[fi]; f.sup_pose = "superdash"; f.sup_pose_t = clamp(s.t * 2.4, 0.0, 1.0); f.vx = f.facing * 1500.0; }
             let reach = self.fight_phase == "fight" && can_be_hit(&self.fs[oi], None)
                 && overlap(self.fs[fi].rect_from([0.0, -215.0, 115.0, 200.0]), self.fs[oi].hurtbox());
             if reach {
@@ -1269,7 +1269,7 @@ impl Game {
             if self.fs[fi].state != "super" { return; }
             let k = s.idx.max(1) - 1;
             let f = &mut self.fs[fi];
-            f.sup_pose = ["punch", "kick", "heavy"][k.min(2)];
+            f.sup_pose = ["haymaker", "tornado", "heavy"][k.min(2)];
             f.sup_pose_t = clamp((s.t - (times[k.min(2)] - 0.1)) / 0.35, 0.0, 1.0);
             if s.phase == "hits" && s.idx >= 3 && s.t >= times[2] + 0.4 { s.phase = "end"; s.t = 0.0; self.end_super_fx(); }
             self.fs[fi].sup = Some(s);
@@ -1277,7 +1277,7 @@ impl Game {
         }
         if s.phase == "whiff" {
             let f = &mut self.fs[fi];
-            f.sup_pose = "punch"; f.sup_pose_t = clamp(0.5 + s.t, 0.0, 1.0);
+            f.sup_pose = "haymaker"; f.sup_pose_t = clamp(0.58 + s.t * 0.8, 0.0, 1.0);
             if s.t >= 0.55 { self.to_idle(fi); return; }
             self.fs[fi].sup = Some(s);
             return;
@@ -1439,6 +1439,7 @@ impl Game {
         v.flash_t = 0.14;
         ai_hit(v);
         let was_air = !v.on_ground;
+        v.hit_v = if p.lvl == "low" || matches!(a.state, "kick" | "knee" | "elbow") || (a.state == "punch" && a.chain == 3) { 1 } else if str_ >= 0.75 { 2 } else { 0 };
         if p.spike && !was_air { p.knock = 0.0; }
         if ma.kb > 1.01 && !p.hold { // whippets: everything hits harder, heavy hits send them flying
             p.kb *= ma.kb;
@@ -1450,6 +1451,7 @@ impl Game {
             v.held_by = false;
             v.set_state("ko");
             v.on_ground = false; v.y = v.y.min(floor - 1.0);
+            v.hit_v = 3;
             v.vy = -720.0; v.vx = dir * 320.0; v.kbx = 0.0; v.stun_t = 0.0;
             cb.spark(sx, sy, false, col_or("#fff3a0"), true);
             cb.pop(sx + dir * 20.0, sy - 50.0, POW[(rnd() * POW.len() as f32) as usize % POW.len()], col_or("#ffd34d"));
@@ -1467,6 +1469,7 @@ impl Game {
             let mut vy = if p.launch != 0.0 { p.launch } else if p.knock != 0.0 { p.knock } else { -470.0 };
             if j > 0 { vy *= (1.0 - 0.14 * j as f32).max(0.45); }
             v.vy = vy; v.vx = dir * (p.kb * 0.55).max(90.0);
+            v.hit_v = if vy < -820.0 || p.kb >= 520.0 { 3 } else { 0 }; // the big ones go head over heels
             v.on_ground = false; v.y = v.y.min(floor - 1.0); v.kbx = 0.0;
             let ad = atk(a.state);
             if p.spike && was_air {

@@ -4,6 +4,7 @@ use std::collections::{HashMap, VecDeque};
 
 use femtovg::Color;
 
+use crate::anim;
 use crate::gfx::*;
 use crate::input::A;
 use crate::roster::{Def, Special, Stats, SuperDef};
@@ -378,8 +379,8 @@ pub struct Fighter {
     pub fx: Option<FxT>,
     /// this step's time slice; running; how far to slide into range on this attack; air attacks this jump
     pub sdt: f32, pub run: bool, pub lunge: f32, pub air_n: i32,
-    /// moves already used in this string; and for the current combo: damage, style points, moves seen, dash cancels spent
-    pub used: u64, pub combo_dmg: f32, pub style: f32, pub seen: u64, pub dcs: i32,
+    /// how to react to the last hit (0 head back, 1 folded, 2 spun, 3 head over heels); moves already used in this string; and for the current combo: damage, style points, moves seen, dash cancels spent
+    pub hit_v: u8, pub used: u64, pub combo_dmg: f32, pub style: f32, pub seen: u64, pub dcs: i32,
     // stash
     pub stash_last: f32, pub ex_t: f32, pub ex_delay: f32, pub ex_item: Option<&'static str>, pub ex_acc: f32,
     pub drinks: i32, pub drink_t: f32, pub black_t: f32, pub vape_juice: i32, pub trick_chain: i32, pub last_trick: Option<&'static str>,
@@ -414,7 +415,7 @@ impl Fighter {
             last_tap: None, spirit_t: 0.6, block_tap_t: -9.0, parry_lock: -9.0, dj: false, charge_t: 0.0, wb: false, trail: VecDeque::new(),
             ghost_t: 0.0, ghost_e: 0.0, sj_t: 0.0, adash: false, ad_back: false, jump_tag: None, gb_pending: false, gb: false, otg_used: false,
             use_t: 0.6, trick: None, last_trick_t: -9.0, af_k: 0.0, fx: None, cheat_size: 1.0,
-            sdt: 0.0, run: false, lunge: 0.0, air_n: 0, used: 0, combo_dmg: 0.0, style: 0.0, seen: 0, dcs: 0,
+            sdt: 0.0, run: false, lunge: 0.0, air_n: 0, hit_v: 0, used: 0, combo_dmg: 0.0, style: 0.0, seen: 0, dcs: 0,
             stash_last: -99.0, ex_t: 0.0, ex_delay: 0.0, ex_item: None, ex_acc: 0.0, drinks: 0, drink_t: 0.0, black_t: 0.0, vape_juice: 0,
             trick_chain: 0, last_trick: None, last_item: None,
         };
@@ -441,7 +442,7 @@ impl Fighter {
         self.block_tap_t = -9.0; self.parry_lock = -9.0; self.dj = false; self.charge_t = 0.0; self.wb = false; self.trail.clear();
         self.ghost_t = 0.0; self.sj_t = 0.0; self.adash = false; self.jump_tag = None; self.gb_pending = false; self.gb = false;
         self.otg_used = false; self.trick = None; self.af_k = 0.0; self.fx = None;
-        self.sdt = 0.0; self.run = false; self.lunge = 0.0; self.air_n = 0; self.used = 0; self.combo_dmg = 0.0; self.style = 0.0; self.seen = 0; self.dcs = 0;
+        self.sdt = 0.0; self.run = false; self.lunge = 0.0; self.air_n = 0; self.hit_v = 0; self.used = 0; self.combo_dmg = 0.0; self.style = 0.0; self.seen = 0; self.dcs = 0;
         if let Some(ai) = self.ai.as_mut() { ai.reset(); }
     }
 
@@ -455,58 +456,56 @@ impl Fighter {
         if matches!(name, "ko" | "greenout" | "victory") { self.shield_t = 0.0; }
     }
 
-    /// (pose name, t) for drawFighter. `intro` = Some(phaseT) while the fight intro plays.
+    /// (clip name, t) for the drawing code. `intro` = Some(phaseT) while the fight intro plays.
     pub fn pose(&self, intro: Option<f32>) -> (&'static str, f32) {
         let st = self.state; let tt = self.state_t;
-        let (mut n, mut t): (&'static str, f32);
-        match st {
-            "idle" => {
-                n = "idle"; t = tt % 1.0;
-                if let Some(pt) = intro { if pt < 1.7 { n = "intro"; t = clamp(pt / 1.7, 0.0, 1.0); } }
-            }
-            "walk" => { n = "walk"; t = (tt * 1.7) % 1.0; if self.walk_dir < 0.0 { t = 1.0 - t; } }
-            "jump" => { n = "jump"; t = clamp((self.vy - JUMP_V) / (-2.0 * JUMP_V), 0.0, 1.0); }
-            "land" | "wakeup" => { n = "crouch"; t = 1.0; }
-            "crouch" => { n = "crouch"; t = clamp(tt / 0.08, 0.0, 1.0); }
-            "block" => { n = "block"; t = clamp(tt / 0.06, 0.0, 1.0); }
-            "crouchBlock" => { n = "crouchBlock"; t = clamp(tt / 0.06, 0.0, 1.0); }
-            "blockstun" => { n = if self.low_block { "crouchBlock" } else { "block" }; t = 1.0; }
-            "charge" => { n = "special"; t = 0.18 + 0.1 * clamp(self.charge_t / CHARGE_MAX, 0.0, 1.0); }
-            "dash" => { n = "walk"; t = (tt * 4.0) % 1.0; }
-            "airdash" => { n = "jump"; t = 0.5; }
-            "backdash" => { n = "walk"; t = 1.0 - ((tt * 4.0) % 1.0); }
-            "throw" => { n = self.thr_pose; t = self.thr_pose_t; }
-            "taunt" => { n = "intro"; t = clamp(tt, 0.0, 1.0); }
-            "roll" => { n = "crouch"; t = 1.0; }
-            "hit" => { n = "hit"; t = clamp(tt / self.hitstun.min(0.5).max(0.1), 0.0, 1.0); }
-            "launched" => { n = "hit"; t = clamp(tt / 0.4, 0.0, 1.0); }
-            "down" => { n = "ko"; t = clamp(tt / 0.15, 0.0, 1.0); }
-            "ko" => { n = if self.on_ground { "ko" } else { "hit" }; t = if self.on_ground { clamp(tt / 0.3, 0.0, 1.0) } else { 0.7 }; }
-            "dizzy" | "stunned" => { n = "dizzy"; t = tt % 1.0; }
-            "special" => { n = self.sp_pose; t = self.sp_pose_t; }
-            "super" => { n = self.sup_pose; t = self.sup_pose_t; }
-            "stash" => { n = "stash"; t = clamp(tt / if self.use_t > 0.0 { self.use_t } else { 0.6 }, 0.0, 1.0); }
-            "greenout" => { n = "greenout"; t = clamp(tt, 0.0, 1.0); }
-            "victory" => { n = "victory"; t = clamp(tt / 1.2, 0.0, 1.0); }
-            "intro" => { n = "intro"; t = clamp(tt / 1.7, 0.0, 1.0); }
-            "sit" => { n = "sit"; t = tt % 1.0; }
-            _ => {
-                if let Some(d) = atk(st) {
-                    n = d.pose;
-                    t = match &self.atk { Some(a) => tt / a.total, None => 0.0 };
-                    match st {
-                        "roundhouse" => t = clamp(0.2 + t * 0.9, 0.0, 1.0),
-                        "slide" => t = 0.55,
-                        "airspin" | "tornado" | "moonsault" => t = clamp(0.25 + t * 0.9, 0.0, 1.0),
-                        "flurry" => t = 0.35 + 0.3 * (tt * 38.0).sin().abs(),
-                        "shoulder" => t = 0.5,
-                        _ => {}
-                    }
-                } else { n = "idle"; t = tt % 1.0; }
-            }
-        }
-        if !t.is_finite() { t = 0.0; }
-        (n, clamp(t, 0.0, 1.0))
+        let over = |d: f32| clamp(tt / d, 0.0, 1.0);
+        let stride = |len: f32| (self.x * self.facing / (len * self.sz.max(0.3) * self.def.look.h)).rem_euclid(1.0); // from the ground covered: feet never slide
+        let (n, t): (&'static str, f32) = match st {
+            "idle" => match intro { Some(pt) if pt < 1.7 => ("intro", pt / 1.7), _ => ("idle", tt % 1.0) },
+            "walk" => if self.run { ("run", stride(anim::RUN_STRIDE)) } else { ("walk", stride(anim::WALK_STRIDE)) },
+            "jump" => if self.dj && tt < 0.36 { ("flip", tt / 0.36) } else { ("rise", (self.vy - JUMP_V) / (-2.0 * JUMP_V)) },
+            "land" => ("land", over(self.land_t.max(0.06))),
+            "wakeup" => ("wakeup", over(0.22)),
+            "crouch" => ("crouch", over(0.09)),
+            "block" => ("block", over(0.07)),
+            "crouchBlock" => ("crouchBlock", over(0.07)),
+            "blockstun" => (if self.low_block { "crouchBlockhit" } else { "blockhit" }, over(self.hitstun.max(0.12))),
+            "charge" => ("charge", self.charge_t / CHARGE_MAX),
+            "dash" => ("dash", over(0.25)),
+            "backdash" => ("backdash", over(0.27)),
+            "airdash" => (if self.ad_back { "airdashb" } else { "airdash" }, over(0.24)),
+            "throw" => (self.thr_pose, self.thr_pose_t),
+            "taunt" => ("intro", tt),
+            "roll" => ("roll", over(0.32)),
+            "hit" => if self.held_by { ("held", (tt * 2.4) % 1.0) }
+                else { (match self.hit_v { 1 => "hitlow", 2 => "hitspin", _ => "hithigh" }, over(clamp(self.hitstun, 0.2, 0.6))) },
+            "launched" => (if self.hit_v == 3 { "bigtumble" } else { "tumble" }, tt / if self.hit_v == 3 { 0.75 } else { 0.6 }),
+            "down" => ("down", over(0.42)),
+            "ko" => if !self.on_ground { ("bigtumble", tt / 0.6) }
+                else if self.land_t < 0.1 { ("faint", over(0.7)) } // out on their feet
+                else { ("down", (tt - self.land_t) / 0.42) },
+            "dizzy" | "stunned" => ("dizzy", tt % 1.0),
+            "special" => (self.sp_pose, self.sp_pose_t),
+            "super" => (self.sup_pose, self.sup_pose_t),
+            "stash" => ("stash", over(if self.use_t > 0.0 { self.use_t } else { 0.6 })),
+            "greenout" => ("greenout", tt),
+            "victory" => ("victory", over(1.2)),
+            "intro" => ("intro", over(1.7)),
+            "sit" => ("sit", tt % 1.0),
+            _ => match atk(st) {
+                Some(d) => {
+                    // start-up, active and recovery each get their share of the clip, so the hit always lands on the key pose
+                    let t = if tt < d.s { anim::HIT_AT * tt / d.s }
+                        else if st == "flurry" { anim::HIT_AT + (tt - d.s) / 0.085 * 0.07 }
+                        else if tt < d.s + d.a { anim::HIT_AT + (anim::HIT_END - anim::HIT_AT) * (tt - d.s) / d.a }
+                        else { anim::HIT_END + (1.0 - anim::HIT_END) * (tt - d.s - d.a) / d.r.max(0.01) };
+                    (match st { "punch" => match self.chain { 2 => "cross", 3 => "hook", _ => "jab" }, _ => d.name }, t)
+                }
+                None => ("idle", tt % 1.0),
+            },
+        };
+        (n, if t.is_finite() { clamp(t, 0.0, 1.0) } else { 0.0 })
     }
 
     pub fn rect_from(&self, d: [f32; 4]) -> Rect {
